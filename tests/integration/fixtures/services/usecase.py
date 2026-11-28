@@ -1,9 +1,9 @@
 import pytest_asyncio
-from app.user.service.usecase.jwt.refresh_update import JwtRefreshTokenUpdateUC
-from app.user.service.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
-from app.user.service.usecase.customer.authentication import CustomerAuthenticationUC
-from app.user.service.usecase.customer.authorization import CustomerAuthorizationUC
-from app.user.service.usecase.customer.logout import CustomerLogoutUC
+from app.user.services.usecase.jwt.refresh_update import JwtRefreshTokenUpdateUC
+from app.user.services.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
+from app.user.services.usecase.customer.authentication import CustomerAuthenticationUC
+from app.user.services.usecase.customer.authorization import CustomerAuthorizationUC
+from app.user.services.usecase.customer.logout import CustomerLogoutUC
 from app.core.config.base import get_settings
 
 # user

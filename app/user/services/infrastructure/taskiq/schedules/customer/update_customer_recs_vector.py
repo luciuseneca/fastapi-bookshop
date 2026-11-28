@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
     retry_on_error=True,
 )
 async def update_user_reco_books_profile_schedule(user_id: int) -> None:
-    from app.user.service.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
+    from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
     from app.shared.service.infrastructure.dishka.base import get_container
 
     container = get_container()

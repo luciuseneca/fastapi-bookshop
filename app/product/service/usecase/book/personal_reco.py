@@ -1,8 +1,8 @@
 import logging
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.service.infrastructure.taskiq.schedules.customer.base import ICustomerSchedulesPublisher
-from app.user.service.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfileCache, CustomerRecoKeys
+from app.user.services.infrastructure.taskiq.schedules.customer.base import ICustomerSchedulesPublisher
+from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfileCache, CustomerRecoKeys
 from app.core.config.user.customer.personal_book_reco import VECTOR_FLAG_TTL
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction

@@ -13,9 +13,9 @@ from app.user.api.responses.jwt.access import JwtAccessTokenRESP
 from app.user.api.requests.customer.register import CustomerRegisterREQT
 from dishka.integrations.fastapi import inject
 from app.user.db.qdrant.collections.customer_reco_profile import CustomerRecoProfileQdrantCollection
-from app.user.service.usecase.customer.authentication import CustomerAuthenticationUC
-from app.user.service.usecase.customer.authorization import CustomerAuthorizationUC
-from app.user.service.usecase.customer.logout import CustomerLogoutUC
+from app.user.services.usecase.customer.authentication import CustomerAuthenticationUC
+from app.user.services.usecase.customer.authorization import CustomerAuthorizationUC
+from app.user.services.usecase.customer.logout import CustomerLogoutUC
 from app.user.api.responses.customer.succes_otp_send import succes_otp_sending_to_email_resp
 from app.core.config.user.customer.router_urls import (
     USER_BASE_URL_CONF,

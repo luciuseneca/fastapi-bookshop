@@ -3,11 +3,11 @@ from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.user.exception.jwt.replay_detected import JwtRefreshReplayDetectedERR
-from app.user.service.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
 from app.core.config.user.jwt.roles import client_role_to_jwt_role
-from app.user.service.infrastructure.jwt.decode import jwt_decode
-from app.user.service.infrastructure.jwt.generator import JWTGenerator
+from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.generator import JWTGenerator
 
 class JwtRefreshTokenUpdateUC:
     def __init__(

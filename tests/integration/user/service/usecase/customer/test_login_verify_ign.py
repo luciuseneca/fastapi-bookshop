@@ -2,11 +2,11 @@ import pytest
 from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT
 from app.user.exception.otp.expire import OtpExpiredERR
 from app.user.exception.otp.invalid import OtpInvalidERR
-from app.user.service.infrastructure.otp.auth_session import otp_generate_session_id
+from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.user.otp.test.dto import otp_test_conf
 from app.user.dto.otp.base import OtpDTO
 from app.user.exception.customer.exists import CustomerNotFoundERR
-from app.user.service.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.core.config.base import get_settings
 
 settings = get_settings()

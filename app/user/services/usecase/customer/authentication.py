@@ -1,18 +1,18 @@
 import uuid
-from app.user.service.infrastructure.otp.generate import generate_otp
-from app.user.service.infrastructure.otp.validate.exist import is_otp_not_expired
-from app.user.service.domain.customer.validate.is_google import is_google_user
-from app.user.service.infrastructure.otp.auth_session import OtpAuthSession, otp_generate_session_id
-from app.user.service.infrastructure.customer.check_password import user_hash_password, user_check_password
+from app.user.services.infrastructure.otp.generate import generate_otp
+from app.user.services.infrastructure.otp.validate.exist import is_otp_not_expired
+from app.user.services.domain.customer.validate.is_google import is_google_user
+from app.user.services.infrastructure.otp.auth_session import OtpAuthSession, otp_generate_session_id
+from app.user.services.infrastructure.customer.check_password import user_hash_password, user_check_password
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.exception.otp.expire import OtpNotExpiredERR
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.customer.invalid_creds import CustomerInvalidCredentialsERR
-from app.user.service.infrastructure.taskiq.tasks.otp.send_otp_to_email import send_otp_email
-from app.user.service.domain.customer.validate.exists import is_user_found, is_user_not_found
-from app.user.service.domain.customer.validate.is_active import is_user_active
-from app.user.service.domain.customer.update_creds import user_update_credentials
+from app.user.services.infrastructure.taskiq.tasks.otp.send_otp_to_email import send_otp_email
+from app.user.services.domain.customer.validate.exists import is_user_found, is_user_not_found
+from app.user.services.domain.customer.validate.is_active import is_user_active
+from app.user.services.domain.customer.update_creds import user_update_credentials
 from app.core.config.base import Settings
 from app.user.api.requests.customer.login import CustomerLoginREQT
 from app.user.api.requests.customer.register import CustomerRegisterREQT
@@ -39,7 +39,6 @@ class CustomerAuthenticationUC:
             CustomerInvalidCredentialsERR(),
         )
 
-        # менеджеры входят только через панель поддержки (/support/manager)
         if user.role == UserRoleENUM.MANAGER:
             raise CustomerInvalidCredentialsERR()
 

@@ -1,9 +1,9 @@
 import pytest
 import pytest_asyncio
-from app.user.service.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
-from app.user.service.infrastructure.otp.auth_session import OtpAuthSession
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.core.config.base import get_settings
-from app.user.service.infrastructure.jwt.generator import JWTGenerator
+from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.shared.service.infrastructure.redis.clients import RedisClient
 
 # user

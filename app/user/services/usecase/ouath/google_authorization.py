@@ -3,14 +3,14 @@ from app.user.db.postgres.models import UserModel, OAuthProviderENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.customer.oauth import OAuthProviderMismatchERR, GoogleAccountSecurityERR
-from app.user.service.domain.customer.validate.is_google import is_google_user, is_invalid_google_account
-from app.user.service.domain.customer.validate.exists import is_user_found
-from app.user.service.domain.customer.make_oauth import user_make_is_google
-from app.user.service.domain.customer.validate.is_oauth import is_not_oauth_user
-from app.user.service.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.domain.customer.validate.is_google import is_google_user, is_invalid_google_account
+from app.user.services.domain.customer.validate.exists import is_user_found
+from app.user.services.domain.customer.make_oauth import user_make_is_google
+from app.user.services.domain.customer.validate.is_oauth import is_not_oauth_user
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
-from app.user.service.infrastructure.jwt.decode import jwt_decode
-from app.user.service.infrastructure.jwt.generator import JWTGenerator
+from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
 class CustomerGoogleAuthorizationUC:

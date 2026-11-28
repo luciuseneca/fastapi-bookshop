@@ -2,7 +2,7 @@ import pytest
 from unittest.mock import patch
 from app.user.exception.otp.expire import OtpNotExpiredERR
 from app.user.exception.customer.invalid_creds import CustomerInvalidCredentialsERR
-from app.user.service.infrastructure.otp.auth_session import otp_generate_session_id
+from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.user.test.dto import user_test_conf
 from app.core.config.user.otp.test.dto import otp_test_conf
 from app.user.dto.otp.base import OtpDTO
@@ -11,7 +11,7 @@ from app.core.config.base import get_settings
 settings = get_settings()
 
 @pytest.mark.asyncio
-@patch("app.user.service.usecase.customer.authentication.send_otp_email.kiq")
+@patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
 async def test_user_login_success(
     mock_send_email,
     user_authentication_usecase,

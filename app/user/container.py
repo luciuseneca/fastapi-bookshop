@@ -8,22 +8,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
 from app.user.db.qdrant.collections.customer_reco_profile import CustomerRecoProfileQdrantCollection
-from app.user.service.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
-from app.user.service.infrastructure.otp.auth_session import OtpAuthSession
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
-from app.user.service.infrastructure.taskiq.schedules.customer.base import CustomerTaskiqSchedulesPublisher
-from app.user.service.infrastructure.customer.reco_profile import (
+from app.user.services.infrastructure.taskiq.schedules.customer.base import CustomerTaskiqSchedulesPublisher
+from app.user.services.infrastructure.customer.reco_profile import (
     CustomerPersonalBooksRecoProfile,
     CustomerPersonalBooksRecoProfileCache,
     CustomerProfileUpdateProcess,
     CustomerRecoProfileEmbeddingTextBuilder,
 )
-from app.user.service.usecase.jwt.refresh_update import JwtRefreshTokenUpdateUC
-from app.user.service.usecase.customer import CustomerAuthenticationUC, CustomerAuthorizationUC
-from app.user.service.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
-from app.user.service.usecase.customer.logout import CustomerLogoutUC
+from app.user.services.usecase.jwt.refresh_update import JwtRefreshTokenUpdateUC
+from app.user.services.usecase.customer import CustomerAuthenticationUC, CustomerAuthorizationUC
+from app.user.services.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
+from app.user.services.usecase.customer.logout import CustomerLogoutUC
 from app.core.config.base import Settings
-from app.user.service.infrastructure.jwt.generator import JWTGenerator
+from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.product.db.postgres.repositories.sqlalchemy.author import BookAuthorSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.category import BookCategorySQLAlchemyREPO

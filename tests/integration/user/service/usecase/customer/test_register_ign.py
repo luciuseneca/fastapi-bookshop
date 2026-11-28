@@ -5,16 +5,16 @@ from app.user.api.requests.customer.register import CustomerRegisterREQT
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.otp.expire import OtpNotExpiredERR
 from app.user.dto.otp.base import OtpDTO
-from app.user.service.infrastructure.otp.auth_session import otp_generate_session_id
+from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.base import get_settings
-from app.user.service.infrastructure.customer.check_password import user_check_password
+from app.user.services.infrastructure.customer.check_password import user_check_password
 from app.core.config.user.otp.test.dto import otp_test_conf
 from app.core.config.user.test.dto import user_test_conf
 
 settings = get_settings()
 
 @pytest.mark.asyncio
-@patch("app.user.service.usecase.customer.authentication.send_otp_email.kiq")
+@patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
 async def test_user_register_success(
     mock_send_email,
     user_authentication_usecase,
@@ -88,7 +88,7 @@ async def test_user_register_otp_not_expired(
 
 
 @pytest.mark.asyncio
-@patch("app.user.service.usecase.customer.authentication.send_otp_email.kiq")
+@patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
 async def test_user_register_update_credentials(
     mock_send_email,
     user_authentication_usecase,

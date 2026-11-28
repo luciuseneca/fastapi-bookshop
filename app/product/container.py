@@ -9,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
-from app.user.service.infrastructure.taskiq.schedules.customer.base import CustomerTaskiqSchedulesPublisher
-from app.user.service.infrastructure.customer.reco_profile import (
+from app.user.services.infrastructure.taskiq.schedules.customer.base import CustomerTaskiqSchedulesPublisher
+from app.user.services.infrastructure.customer.reco_profile import (
     CustomerPersonalBooksRecoProfile,
     CustomerPersonalBooksRecoProfileCache,
     CustomerProfileUpdateProcess,

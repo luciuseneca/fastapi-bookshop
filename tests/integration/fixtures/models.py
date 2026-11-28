@@ -19,7 +19,7 @@ from app.core.config.user.test.dto import (
     user_google_test_conf,
     user_github_test_conf,
 )
-from app.user.service.infrastructure.customer.check_password import user_hash_password
+from app.user.services.infrastructure.customer.check_password import user_hash_password
 from app.user.db.postgres.models import UserModel
 
 # product

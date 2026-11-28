@@ -4,7 +4,7 @@ from datetime import timedelta
 from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.core.config.base import get_settings
-from app.user.service.infrastructure.jwt.encode import jwt_encode
+from app.user.services.infrastructure.jwt.encode import jwt_encode
 
 settings = get_settings()
 

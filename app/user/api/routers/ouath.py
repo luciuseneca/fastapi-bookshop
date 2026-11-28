@@ -5,8 +5,8 @@ from app.user.api.requests.customer.google_oauth import CustomerOauthREQT
 from dishka.integrations.fastapi import inject
 from app.user.api.cookies import set_auth_cookies
 from app.user.exception.customer.oauth import GoogleEmailNotVerifiedERR
-from app.user.service.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
-from app.user.service.infrastructure.oauth.google.base import oauth
+from app.user.services.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
+from app.user.services.infrastructure.oauth.google.base import oauth
 from app.core.config.user.oauth.google_request_callback import GOOGLE_REQUEST_CALLBACK_CONF
 from app.core.config.user.oauth.google_scope import GOOGLE_SCOPE_CONF
 from app.core.config.user.oauth.google_token_payload_fields import (

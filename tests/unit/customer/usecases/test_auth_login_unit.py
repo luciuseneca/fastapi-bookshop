@@ -16,13 +16,13 @@ async def test_login_success(
     fake_otp_repository.get_by_owner.return_value = None
 
     with patch(
-        "app.user.service.usecase.customer.authentication.user_check_password",
+        "app.user.services.usecase.customer.authentication.user_check_password",
         return_value=True,
     ), patch(
-        "app.user.service.usecase.customer.authentication.generate_otp",
+        "app.user.services.usecase.customer.authentication.generate_otp",
         return_value="123456",
     ), patch(
-        "app.user.service.usecase.customer.authentication.send_otp_email.kiq",
+        "app.user.services.usecase.customer.authentication.send_otp_email.kiq",
         new_callable=AsyncMock,
     ) as mock_send_email:
         await user_authentication_usecase.login(user_login_reqt)
@@ -59,7 +59,7 @@ async def test_login_otp_not_expired(
     fake_otp_repository.get_by_owner.return_value = fake_otp
 
     with patch(
-        "app.user.service.usecase.customer.authentication.user_check_password",
+        "app.user.services.usecase.customer.authentication.user_check_password",
         return_value=True,
     ):
         with pytest.raises(OtpNotExpiredERR):

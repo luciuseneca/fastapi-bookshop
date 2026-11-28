@@ -6,19 +6,19 @@ from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.otp.invalid import OtpInvalidERR
 from app.user.exception.otp import OtpExpiredERR
 from app.user.exception.customer.exists import CustomerNotFoundERR
-from app.user.service.infrastructure.otp.validate.code_is_invalid import is_invalid_otp_code
-from app.user.service.domain.customer.validate.exists import is_user_not_found
-from app.user.service.domain.customer.validate.is_active import is_user_active
-from app.user.service.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
-from app.user.service.infrastructure.otp.auth_session import OtpAuthSession
+from app.user.services.infrastructure.otp.validate.code_is_invalid import is_invalid_otp_code
+from app.user.services.domain.customer.validate.exists import is_user_not_found
+from app.user.services.domain.customer.validate.is_active import is_user_active
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.core.config.base import Settings
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
 from app.core.config.user.jwt.roles import AUTHORIZED_USER
 from app.shared.service.infrastructure.base import is_exists
-from app.user.service.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.user.dto.otp.base import OtpDTO
-from app.user.service.domain.customer.activate import user_make_active
-from app.user.service.infrastructure.jwt.generator import JWTGenerator
+from app.user.services.domain.customer.activate import user_make_active
+from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
 class CustomerAuthorizationUC:

@@ -17,7 +17,7 @@ from sqlalchemy import (
 )
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
 from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
-from app.user.service.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
+from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
 from app.core.db.postgres import DatabaseHelper
 from app.product.db.postgres.models.book import BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import (

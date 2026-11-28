@@ -4,7 +4,7 @@ from app.user.exception.jwt.replay_detected import JwtRefreshReplayDetectedERR
 from app.core.config.base import get_settings
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
 from app.core.config.user.jwt.roles import AUTHORIZED_USER
-from app.user.service.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode
 
 settings = get_settings()
 

@@ -13,11 +13,11 @@ from app.user.api.dependencies import auth_client, auth_user_optional
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.models import CustomerEventENUM
-from app.user.service.infrastructure.rabbitmq.producer.reco_events import (
+from app.user.services.infrastructure.rabbitmq.producer.reco_events import (
     publish_user_personal_books_reco_rmq,
     publish_user_personal_books_reco_rmq_safe,
 )
-from app.user.service.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
+from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
 from app.product.api.events.book.personal_reco import BookPersonalRecoEVENT, BookSearchEventMeta
 from app.product.api.requests.filter_by_category import (
     CategoryBooksByAuthorNameREQT,

@@ -7,7 +7,7 @@ from fastapi import (
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.models import CustomerEventENUM
-from app.user.service.infrastructure.rabbitmq.producer.reco_events import publish_user_personal_books_reco_rmq_safe
+from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_user_personal_books_reco_rmq_safe
 from app.product.api.events.book.personal_reco import BookRatingEventMeta
 from app.product.api.requests.review.write import ReviewWriteREQT
 from app.product.api.responses.review.preview import ReviewsPreviewPaginationRESP

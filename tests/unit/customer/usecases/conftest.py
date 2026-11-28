@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock, Mock
 from app.user.api.requests.customer.login import CustomerLoginREQT
-from app.user.service.usecase.customer.authentication import CustomerAuthenticationUC
+from app.user.services.usecase.customer.authentication import CustomerAuthenticationUC
 from app.core.config.user.test.dto import user_test_conf
 
 @pytest.fixture

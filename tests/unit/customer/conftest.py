@@ -6,7 +6,7 @@ from unittest.mock import (
 )
 from app.core.config.user.test.dto import user_test_conf
 from app.core.config.user.otp.test.dto import otp_test_conf
-from app.user.service.infrastructure.otp.auth_session import OtpAuthSession
+from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.user.db.postgres.models import UserRoleENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 

@@ -1,7 +1,7 @@
 from jwt.exceptions import PyJWTError
 from app.user.dto.customer.authorized import CustomerAuthorizedDTO
 from app.user.exception.jwt.invalid import JwtInvalidERR, JwtTypeInvalidERR
-from app.user.service.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.core.config.base import get_settings
 
 def is_valid_jwt_access_token(token: str) -> CustomerAuthorizedDTO:

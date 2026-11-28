@@ -2,7 +2,7 @@ from app.user.exception.jwt.invalid import JwtInvalidFormatERR
 import jwt
 from app.user.dto.customer.authorized import CustomerAuthorizedDTO
 from app.core.config.base import get_settings
-from app.user.service.infrastructure.jwt.keys import load_public_key
+from app.user.services.infrastructure.jwt.keys import load_public_key
 
 settings = get_settings()
 

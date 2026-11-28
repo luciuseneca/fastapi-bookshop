@@ -5,7 +5,7 @@ from datetime import (
     timezone,
 )
 from app.core.config.base import get_settings
-from app.user.service.infrastructure.jwt.keys import load_private_key
+from app.user.services.infrastructure.jwt.keys import load_private_key
 
 settings = get_settings()
 

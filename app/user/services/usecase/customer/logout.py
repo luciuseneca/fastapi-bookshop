@@ -1,5 +1,5 @@
-from app.user.service.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
-from app.user.service.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.infrastructure.jwt.decode import jwt_decode
 
 class CustomerLogoutUC:
     def __init__(
