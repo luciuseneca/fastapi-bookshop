@@ -117,7 +117,7 @@ class CustomerEventENUM(str, PyEnum):
     PREVIEW       = "preview"
 
 
-USER_EVENT_WEIGHTS: dict[CustomerEventENUM, float] = {
+CUSTOMER_EVENT_WEIGHTS: dict[CustomerEventENUM, float] = {
     CustomerEventENUM.VIEW:         0.5,
     CustomerEventENUM.SEARCH:       0.3,
     CustomerEventENUM.WISHLIST_ADD: 1.5,

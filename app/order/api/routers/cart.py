@@ -7,7 +7,7 @@ from fastapi import (
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.models import CustomerEventENUM
-from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_user_personal_books_reco_rmq_safe
+from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_customer_personal_books_reco_rmq_safe
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.core.db.postgres import SessionDependency
 from app.order.db.sqlalchemy.repositories.cart import CartItemSQLAlchemyRepository, CartSQLAlchemyRepository
@@ -15,23 +15,24 @@ from app.order.usecase.cart.add_item import AddBookToCart
 from app.order.usecase.cart.set_quantity import SetCartItemQuantity
 from app.order.usecase.query_handlers.cart.filter import CartFilterQH
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.user.api.dependencies import auth_client
+from app.user.api.dependencies import auth_customer
 
 cart_router = APIRouter(prefix="/cart", tags=["🧺 Корзина"])
 
 @cart_router.get(
     "/by/user",
+    name="cart_user_booklist_router",
     summary="Список книг пользователя",
     status_code=status.HTTP_200_OK,
 )
-async def cart_user_booklist_router(
+async def cart_customer_booklist_router(
     session: SessionDependency,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     repo = CartSQLAlchemyRepository(session)
     query = CartFilterQH(cart_repository=repo)
 
-    return await query.get_cart_items_by_user(user_id=user.sub)
+    return await query.get_cart_items_by_customer(user_id=user.sub)
 
 
 @cart_router.post(
@@ -42,7 +43,7 @@ async def cart_user_booklist_router(
 async def add_item_to_cart_router(
     session: SessionDependency,
     book_id: int,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     cart_book = AddBookToCart(
         transaction=SQLAlchemyTransaction(session),
@@ -58,7 +59,7 @@ async def add_item_to_cart_router(
         book_id=book_id,
     )
 
-    await publish_user_personal_books_reco_rmq_safe(
+    await publish_customer_personal_books_reco_rmq_safe(
         routing_key="events.cart_add",
         event=event,
         correlation_id=str(user.sub),
@@ -75,7 +76,7 @@ async def set_cart_item_quantity_router(
     book_id: int,
     session: SessionDependency,
     quantity: int = Query(ge=0, le=100),
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     """quantity=0 удаляет позицию. Количество проверяется по остатку на складе."""
     set_quantity = SetCartItemQuantity(

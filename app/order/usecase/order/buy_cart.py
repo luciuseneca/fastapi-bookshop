@@ -28,7 +28,7 @@ class BuyCart:
         user_id: int,
         payment_method: PaymentMethodENUM = PaymentMethodENUM.CARD,
     ) -> CheckoutResultDTO:
-        cart = await self.cart_repository.get_by_user_id(user_id=user_id)
+        cart = await self.cart_repository.get_by_customer_id(user_id=user_id)
 
         if cart is None or not cart.items:
             raise CartEmptyERR()

@@ -22,7 +22,7 @@ from app.core.db.models.base import Base
 from app.core.db.models.mixins import IDMixin, TimestampMixin
 
 class ChatMessageSender(str, Enum):
-    USER = "user"
+    CUSTOMER = "user"
     BOT = "bot"
     MANAGER = "manager"
 

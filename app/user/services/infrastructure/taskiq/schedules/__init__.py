@@ -1,1 +1,1 @@
-from .customer.update_customer_recs_vector import update_user_reco_books_profile_schedule
+from .customer.update_customer_recs_vector import update_customer_reco_books_profile_schedule

@@ -16,7 +16,7 @@ from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.core.config.user.jwt.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from app.user.services.infrastructure.jwt.validate.is_valid_access import is_valid_jwt_access_token
 from app.core.config.base import get_settings
-from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_USER
+from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_CUSTOMER
 from app.core.config.shared.api.auth_headers import AUTHORIZATION_BEARER_FIELD_CONF, AUTHORIZATION_REQUEST_FIELD_CONF
 from app.user.services.infrastructure.jwt.decode import jwt_decode
 
@@ -50,10 +50,10 @@ def require_roles(*allowed_roles: str):
 
 
 auth_manager = require_roles(AUTHORIZED_MANAGER)
-auth_client = require_roles(AUTHORIZED_USER)
+auth_customer = require_roles(AUTHORIZED_CUSTOMER)
 
 
-def auth_user_optional(
+def auth_customer_optional(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> CustomerAuthorizedREQT | None:
     """Опциональная авторизация покупателя.
@@ -72,7 +72,7 @@ def auth_user_optional(
         asdict(jwt_access_token_payload)
     )
 
-    if user.role != AUTHORIZED_USER:
+    if user.role != AUTHORIZED_CUSTOMER:
         return None
 
     return user

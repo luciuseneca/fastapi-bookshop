@@ -12,16 +12,16 @@ settings = get_settings()
 
 @pytest.mark.asyncio
 @patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
-async def test_user_login_success(
+async def test_customer_login_success(
     mock_send_email,
-    user_authentication_usecase,
-    user_login_reqt,
-    user_db,
+    customer_authentication_usecase,
+    customer_login_reqt,
+    customer_db,
     clean_redis, 
     otp_auth_session,
 ):
-    otp_session_id = await user_authentication_usecase.login(
-        user_login_reqt
+    otp_session_id = await customer_authentication_usecase.login(
+        customer_login_reqt
     )
     assert otp_session_id is not None
 
@@ -29,22 +29,22 @@ async def test_user_login_success(
     args, _ = mock_send_email.call_args
     email, otp_code = args
 
-    assert email == user_login_reqt.email
+    assert email == customer_login_reqt.email
     assert otp_code.isdigit()
     assert len(otp_code) == settings.otp.length
 
     otp = await otp_auth_session.get_by_owner(
-        owner=user_login_reqt.email
+        owner=customer_login_reqt.email
     )
     assert otp is not None
-    assert otp.owner == user_login_reqt.email
+    assert otp.owner == customer_login_reqt.email
     assert otp.code == otp_code
     assert otp.session_id == otp_session_id
 
 
 @pytest.mark.asyncio
-async def test_user_login_invalid_creds(
-    user_authentication_usecase,
+async def test_customer_login_invalid_creds(
+    customer_authentication_usecase,
 ):
     request = {
         "email": "notfound@example.com",
@@ -52,22 +52,22 @@ async def test_user_login_invalid_creds(
     }
 
     with pytest.raises(CustomerInvalidCredentialsERR):
-        await user_authentication_usecase.login(
+        await customer_authentication_usecase.login(
             type("Req", (), request)()
         )
 
 
 @pytest.mark.asyncio
-async def test_user_login_otp_not_expired(
-    user_authentication_usecase,
+async def test_customer_login_otp_not_expired(
+    customer_authentication_usecase,
     otp_auth_session,
-    user_login_reqt,
-    user_db,
+    customer_login_reqt,
+    customer_db,
     clean_redis,
 ):
     await otp_auth_session.create(
         OtpDTO(
-            owner=user_login_reqt.email,
+            owner=customer_login_reqt.email,
             code=otp_test_conf.code,
             session_id=otp_generate_session_id(),
             ttl=otp_test_conf.ttl,
@@ -75,6 +75,6 @@ async def test_user_login_otp_not_expired(
     )
 
     with pytest.raises(OtpNotExpiredERR):
-        await user_authentication_usecase.login(
-            user_login_reqt
+        await customer_authentication_usecase.login(
+            customer_login_reqt
         )

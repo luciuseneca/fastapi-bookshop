@@ -39,14 +39,14 @@ class ClientProvider(Provider):
     #REPO
 
     @provide
-    def user_alchemy_repo(
+    def customer_alchemy_repo(
         self,
         session: AsyncSession,
     ) -> CustomerSQLAlchemyREPO:
         return CustomerSQLAlchemyREPO(session)
     
     @provide
-    def user_event_alchemy_repo(
+    def customer_event_alchemy_repo(
         self,
         session: AsyncSession,
     ) -> CustomerEventSQLAlchemyREPO:
@@ -56,7 +56,7 @@ class ClientProvider(Provider):
     # UC
     
     @provide
-    def user_authentication_uc(
+    def customer_authentication_uc(
         self,
         transaction: SQLAlchemyTransaction,
         user_repository: CustomerSQLAlchemyREPO,
@@ -71,7 +71,7 @@ class ClientProvider(Provider):
         )
     
     @provide
-    def user_authorization_uc(
+    def customer_authorization_uc(
         self,
         transaction: SQLAlchemyTransaction,
         user_repository: CustomerSQLAlchemyREPO,
@@ -90,7 +90,7 @@ class ClientProvider(Provider):
         )
     
     @provide
-    def user_google_authorization_uc(
+    def customer_google_authorization_uc(
         self,
         transaction: SQLAlchemyTransaction,
         user_repository: CustomerSQLAlchemyREPO,
@@ -105,7 +105,7 @@ class ClientProvider(Provider):
         )
 
     @provide
-    def user_logout_uc(
+    def customer_logout_uc(
         self,
         jwt_refresh_session: JWTRefreshAuthSession,
     ) -> CustomerLogoutUC:
@@ -150,21 +150,21 @@ class ClientProvider(Provider):
         )
     
     @provide
-    def user_personal_books_reco_profile_cache(
+    def customer_personal_books_reco_profile_cache(
         self,
         redis: RedisClient,
     ) -> CustomerPersonalBooksRecoProfileCache:
         return CustomerPersonalBooksRecoProfileCache(redis=redis)
     
     @provide
-    def user_reco_profile_qdrant_point_repo(
+    def customer_reco_profile_qdrant_point_repo(
         self,
         qdrant_client: AsyncQdrantClient,
     ) -> CustomerRecoProfileQdrantREPO:
         return CustomerRecoProfileQdrantREPO(qdrant_client=qdrant_client)
     
     @provide
-    def user_personal_books_reco_profile(
+    def customer_personal_books_reco_profile(
         self,
         embedder: OllamaEmbedder,
         user_profile_cache: CustomerPersonalBooksRecoProfileCache,
@@ -175,7 +175,7 @@ class ClientProvider(Provider):
         schedule_publisher: CustomerTaskiqSchedulesPublisher,
         user_reco_profile_qdrant_repo: CustomerRecoProfileQdrantREPO,
         books_qdrant_repo: BooksQdrantREPO,
-        user_profile_update_locker: CustomerProfileUpdateProcess,
+        customer_profile_update_locker: CustomerProfileUpdateProcess,
         user_reco_embed_text: CustomerRecoProfileEmbeddingTextBuilder,
     ) -> CustomerPersonalBooksRecoProfile:
         return CustomerPersonalBooksRecoProfile(
@@ -188,27 +188,27 @@ class ClientProvider(Provider):
             book_category_repository = book_category_repository,
             user_reco_profile_qdrant_repo = user_reco_profile_qdrant_repo,
             books_qdrant_repo = books_qdrant_repo,
-            user_profile_update_process = user_profile_update_locker,
+            user_profile_update_process = customer_profile_update_locker,
             user_reco_embed_text=user_reco_embed_text,
         )
     
     @provide
-    def user_profile_update_locker(
+    def customer_profile_update_locker(
         self,
         redis: RedisClient,
     ) -> CustomerProfileUpdateProcess:
         return CustomerProfileUpdateProcess(redis=redis)
     
     @provide
-    def user_profile_embed_text_builder(self) -> CustomerRecoProfileEmbeddingTextBuilder:
+    def customer_profile_embed_text_builder(self) -> CustomerRecoProfileEmbeddingTextBuilder:
         return CustomerRecoProfileEmbeddingTextBuilder()
     
     @provide
-    def user_taskiq_schedules_publisher(self) -> CustomerTaskiqSchedulesPublisher:
+    def customer_taskiq_schedules_publisher(self) -> CustomerTaskiqSchedulesPublisher:
         return CustomerTaskiqSchedulesPublisher()
     
     @provide(scope=Scope.APP)
-    def user_reco_profile_qdrant_collection(
+    def customer_reco_profile_qdrant_collection(
         self,
         qdrant_client: AsyncQdrantClient,
     ) -> CustomerRecoProfileQdrantCollection:

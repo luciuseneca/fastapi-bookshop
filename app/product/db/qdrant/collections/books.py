@@ -72,7 +72,7 @@ class BooksQdrantCollection(BaseQdrantCollection):
     @property
     def payload_indexes(self) -> dict[str, PayloadSchemaType]:
         # поля, по которым фильтруются запросы
-        # (recommendations_for_user_profile, agents/tools/books.py)
+        # (recommendations_for_customer_profile, agents/tools/books.py)
         return {
             "category_id": PayloadSchemaType.INTEGER,
             "author_id": PayloadSchemaType.INTEGER,

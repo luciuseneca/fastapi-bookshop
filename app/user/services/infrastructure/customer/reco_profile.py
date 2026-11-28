@@ -255,7 +255,7 @@ class CustomerPersonalBooksRecoProfile:
             dto = CustomerRecoProfileDTO(**user_profile_cached)
         else:
             # 2. Строим профиль из событий
-            user_events = await self.user_event_repository.get_list_by_user_id_by_new(
+            user_events = await self.user_event_repository.get_list_by_customer_id_by_new(
                 user_id=user_id,
             )
 
@@ -515,7 +515,7 @@ class CustomerPersonalBooksRecoProfile:
         )
 
         if pending_created:
-            await self._schedule_publisher.update_user_reco_profile(
+            await self._schedule_publisher.update_customer_reco_profile(
                 user_id=user_id,
             )
 

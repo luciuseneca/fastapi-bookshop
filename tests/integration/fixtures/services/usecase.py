@@ -8,25 +8,25 @@ from app.core.config.base import get_settings
 
 # user
 @pytest_asyncio.fixture(scope="function")
-def user_authentication_usecase(
+def customer_authentication_usecase(
     transaction,
-    user_repository,
+    customer_repository,
     otp_auth_session,
 ):
     settings = get_settings()
 
     return CustomerAuthenticationUC(
         transaction=transaction,
-        user_repository=user_repository,
+        user_repository=customer_repository,
         otp_auth_session=otp_auth_session,
         settings=settings,
     )
 
 
 @pytest_asyncio.fixture(scope="function")
-def user_authorization_usecase(
+def customer_authorization_usecase(
     transaction,
-    user_repository,
+    customer_repository,
     otp_auth_session,
     jwt_refresh_session,
     jwt_generator,
@@ -35,7 +35,7 @@ def user_authorization_usecase(
 
     return CustomerAuthorizationUC(
         transaction=transaction,
-        user_repository=user_repository,
+        user_repository=customer_repository,
         otp_auth_session=otp_auth_session,
         jwt_refresh_session=jwt_refresh_session,
         jwt_generator=jwt_generator,
@@ -44,7 +44,7 @@ def user_authorization_usecase(
 
 
 @pytest_asyncio.fixture(scope="function")
-def user_logout_usecase(
+def customer_logout_usecase(
     jwt_refresh_session,
 ):
     return CustomerLogoutUC(
@@ -53,15 +53,15 @@ def user_logout_usecase(
 
 
 @pytest_asyncio.fixture(scope="function")
-def user_google_authorization_usecase(
+def customer_google_authorization_usecase(
     transaction,
-    user_repository,
+    customer_repository,
     jwt_generator,
     jwt_refresh_session,
 ):
     return CustomerGoogleAuthorizationUC(
         transaction=transaction,
-        user_repository=user_repository,
+        user_repository=customer_repository,
         jwt_generator=jwt_generator,
         jwt_refresh_session=jwt_refresh_session,
     )
@@ -71,10 +71,10 @@ def user_google_authorization_usecase(
 def jwt_refresh_update_usecase(
     jwt_refresh_session,
     jwt_generator,
-    user_repository,
+    customer_repository,
 ):
     return JwtRefreshTokenUpdateUC(
         jwt_refresh_session=jwt_refresh_session,
         jwt_generator=jwt_generator,
-        user_repository=user_repository,
+        user_repository=customer_repository,
     )

@@ -28,7 +28,7 @@ class AddBookToCart:
             if not book.is_available:
                 raise BookUnavailableERR()
 
-            cart = await self.cart_repository.get_by_user_id(user_id=user_id)
+            cart = await self.cart_repository.get_by_customer_id(user_id=user_id)
 
             if not cart:
                 cart = CartModel(user_id=user_id)

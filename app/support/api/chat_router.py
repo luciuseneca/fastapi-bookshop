@@ -20,12 +20,12 @@ from app.user.api.cookies import set_auth_cookies
 from app.user.api.dependencies import auth_user_ws
 from app.user.api.responses.jwt.access import JwtAccessTokenRESP
 from app.user.db.postgres.models import UserModel
-from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_USER
+from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_CUSTOMER
 from app.core.config.shared.redis.pubsub.listen_expired_keys import LISTEN_EXPIRED_KEYS_CHANNEL
-from app.core.config.support.redis.cache.customer_schat import chat_schat_cache_key, user_chat_cache_key
-from app.core.config.support.redis.keys.schat_active_msg import user_active_msg_chat_key
+from app.core.config.support.redis.cache.customer_schat import chat_schat_cache_key, customer_chat_cache_key
+from app.core.config.support.redis.keys.schat_active_msg import customer_active_msg_chat_key
 from app.core.config.support.redis.keys.schat_manager_lock import SCHAT_MANAGER_LOCK_TTL, schat_manager_lock_key
-from app.core.config.support.redis.pubsub import schat_channel, schat_user_kick_channel
+from app.core.config.support.redis.pubsub import schat_channel, schat_customer_kick_channel
 from app.core.db.postgres import db_helper
 from app.shared.service.infrastructure.base import json_to_dict, to_json
 from app.shared.service.infrastructure.redis.clients import RedisClient
@@ -140,14 +140,14 @@ async def write_messages_to_manager_chat(
 
 @support_router.websocket("/ws")
 @inject
-async def support_chat_user_ws(
+async def support_chat_customer_ws(
     websocket: WebSocket,
     redis_pubsub: FromDishka[RedisPubsub],
     container: FromDishka[AsyncContainer],
 ):
     user = await auth_user_ws(websocket)
 
-    if user.role != AUTHORIZED_USER:
+    if user.role != AUTHORIZED_CUSTOMER:
         await websocket.close(
             code=status.WS_1008_POLICY_VIOLATION,
             reason="user role required",
@@ -158,7 +158,7 @@ async def support_chat_user_ws(
     chat_session_id = str(uuid.uuid4())
 
     await redis_pubsub.publish(
-        schat_user_kick_channel(user_id),
+        schat_customer_kick_channel(user_id),
         chat_session_id,
     )
 
@@ -168,8 +168,8 @@ async def support_chat_user_ws(
         chat_filter_qh = await request_container.get(ChatFilterQH)
         chat_messages_filter_qh = await request_container.get(ChatMessagesFilterQH)
 
-        user_chat = await chat_filter_qh.get_or_create_user_chat(user_id=user_id)
-        history_messages = await chat_messages_filter_qh.get_user_chat_history(
+        user_chat = await chat_filter_qh.get_or_create_customer_chat(user_id=user_id)
+        history_messages = await chat_messages_filter_qh.get_customer_chat_history(
             user_id=user_id
         )
         chat_id = user_chat.id
@@ -184,8 +184,8 @@ async def support_chat_user_ws(
     task = asyncio.create_task(write_messages_to_chat(
         websocket=websocket,
         chat_channel=schat_channel(chat_id),
-        user_kick_channel=schat_user_kick_channel(user_id),
-        chat_active_time_key=user_active_msg_chat_key(user_id=user_id),
+        user_kick_channel=schat_customer_kick_channel(user_id),
+        chat_active_time_key=customer_active_msg_chat_key(user_id=user_id),
         chat_session_id=chat_session_id,
         redis_pubsub=redis_pubsub,
     ))
@@ -200,7 +200,7 @@ async def support_chat_user_ws(
                     close_chat_uc = await request_container.get(CloseChatUC)
 
                     try:
-                        await close_chat_uc.by_user(user_id=user_id)
+                        await close_chat_uc.by_customer(user_id=user_id)
                     except ChatNotFound:
                         pass
 
@@ -211,7 +211,7 @@ async def support_chat_user_ws(
                     chat_escalation_uc = await request_container.get(ChatEscalationUC)
 
                     try:
-                        await chat_escalation_uc.handle_user_message(
+                        await chat_escalation_uc.handle_customer_message(
                             user_id=user_id,
                             user_text=user_text,
                         )
@@ -415,7 +415,7 @@ async def assign_chat(
     )
 
     # у пользователя закэширован чат без менеджера — сбрасываем
-    await redis_keyspace.key.remove(user_chat_cache_key(chat.user_id))
+    await redis_keyspace.key.remove(customer_chat_cache_key(chat.user_id))
 
     return chat
 
@@ -438,7 +438,7 @@ async def close_chat(
         chat_id=chat_id,
     )
 
-    await redis_keyspace.key.remove(user_chat_cache_key(chat.user_id))
+    await redis_keyspace.key.remove(customer_chat_cache_key(chat.user_id))
     await redis_keyspace.key.remove(chat_schat_cache_key(chat.id))
 
     await redis_pubsub.publish(schat_channel(chat.id), {

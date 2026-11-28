@@ -33,7 +33,7 @@ class SetCartItemQuantity:
     async def set(self, user_id: int, book_id: int, quantity: int) -> int:
         async with self._transaction:
             cart = await is_exists(
-                self.cart_repository.get_by_user_id(user_id=user_id),
+                self.cart_repository.get_by_customer_id(user_id=user_id),
                 CartItemNotFoundERR(),
             )
 

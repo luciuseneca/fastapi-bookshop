@@ -50,7 +50,7 @@ class ConfirmOrderPayment:
                 order.status = OrderStatusENUM.PAID
                 # заказ оплачен — убираем из корзины только купленные книги,
                 # невыбранные позиции остаются
-                await self.cart_repository.remove_items_by_user_and_books(
+                await self.cart_repository.remove_items_by_customer_and_books(
                     user_id=order.user_id,
                     book_ids=[item.book_id for item in order.items],
                 )

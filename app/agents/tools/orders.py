@@ -43,12 +43,12 @@ def build_order_tools(
     async def get_order(order_id: Optional[int] = None) -> str:
         """Get one order of the current user: by number, or the latest one if no number is given."""
         if order_id is not None:
-            order = await order_repo.get_by_id_for_user(
+            order = await order_repo.get_by_id_for_customer(
                 order_id=order_id,
                 user_id=user_id,
             )
         else:
-            order = await order_repo.get_last_for_user(user_id=user_id)
+            order = await order_repo.get_last_for_customer(user_id=user_id)
 
         if order is None:
             return to_tool_json({
@@ -64,7 +64,7 @@ def build_order_tools(
         limit: int = AGENT_ORDERS_LIST_LIMIT,
     ) -> str:
         """List the current user's orders, newest first, optionally filtered by status."""
-        orders = await order_repo.get_list_for_user(
+        orders = await order_repo.get_list_for_customer(
             user_id=user_id,
             status=status,
             limit=limit,

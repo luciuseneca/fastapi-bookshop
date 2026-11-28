@@ -14,7 +14,7 @@ class CustomerEventSQLAlchemyREPO(BaseSQLAlchemyREPO[CustomerEventModel]):
             model=CustomerEventModel,
         )
 
-    async def get_list_by_user_id_by_new(
+    async def get_list_by_customer_id_by_new(
         self,
         user_id: int,
     ) -> list[CustomerEventModel]:
@@ -28,7 +28,7 @@ class CustomerEventSQLAlchemyREPO(BaseSQLAlchemyREPO[CustomerEventModel]):
 
         return result.scalars().all()
 
-    async def get_by_user_id_and_event_type(
+    async def get_by_customer_id_and_event_type(
         self,
         user_id: int,
         event_type: CustomerEventENUM,
@@ -42,7 +42,7 @@ class CustomerEventSQLAlchemyREPO(BaseSQLAlchemyREPO[CustomerEventModel]):
 
         return result.scalars().all()
 
-    async def get_last_user_event(
+    async def get_last_customer_event(
         self,
         user_id: int,
     ) -> Optional[CustomerEventModel]:
@@ -76,7 +76,7 @@ class CustomerEventSQLAlchemyREPO(BaseSQLAlchemyREPO[CustomerEventModel]):
 
         return user_book_events.all()
     
-    async def get_weights_by_users_and_books(
+    async def get_weights_by_customers_and_books(
         self,
         user_ids: Iterable[int],
         exclude_book_ids: list[int] | None = None,

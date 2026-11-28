@@ -7,17 +7,17 @@ from app.user.exception.otp.invalid import OtpInvalidERR
 from app.user.exception.otp import OtpExpiredERR
 from app.user.exception.customer.exists import CustomerNotFoundERR
 from app.user.services.infrastructure.otp.validate.code_is_invalid import is_invalid_otp_code
-from app.user.services.domain.customer.validate.exists import is_user_not_found
-from app.user.services.domain.customer.validate.is_active import is_user_active
+from app.user.services.domain.customer.validate.exists import is_customer_not_found
+from app.user.services.domain.customer.validate.is_active import is_customer_active
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.core.config.base import Settings
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
-from app.core.config.user.jwt.roles import AUTHORIZED_USER
+from app.core.config.user.jwt.roles import AUTHORIZED_CUSTOMER
 from app.shared.service.infrastructure.base import is_exists
 from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.user.dto.otp.base import OtpDTO
-from app.user.services.domain.customer.activate import user_make_active
+from app.user.services.domain.customer.activate import customer_make_active
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
@@ -54,10 +54,10 @@ class CustomerAuthorizationUC:
         otp = await self._get_valid_otp(user_data)
         user = await self.user_repository.get_by_email(email=otp.owner)
         
-        if is_user_not_found(user) or is_user_active(user):
+        if is_customer_not_found(user) or is_customer_active(user):
             raise CustomerNotFoundERR()
 
-        user_make_active(user)
+        customer_make_active(user)
 
         await self.user_repository.save(user)
         await self._transaction.commit()
@@ -69,7 +69,7 @@ class CustomerAuthorizationUC:
     async def _jwt_tokens(self, user_id: str) -> JWTTokensDTO:
         access_token_data = JWTAccessTokenDTO(
             sub=user_id,
-            role=AUTHORIZED_USER,
+            role=AUTHORIZED_CUSTOMER,
         )
         access_token = self.jwt_generator.access_token(token_data=access_token_data)
 

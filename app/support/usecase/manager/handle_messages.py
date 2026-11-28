@@ -1,7 +1,7 @@
 from typing import Optional
-from app.core.config.support.redis.cache.customer_schat import USER_SCHAT_CACHE_TTL, chat_schat_cache_key
+from app.core.config.support.redis.cache.customer_schat import SCHAT_CACHE_TTL, chat_schat_cache_key
 from app.core.config.support.redis.pubsub import schat_channel
-from app.core.config.support.redis.keys.schat_active_msg import USER_ACTIVE_MSG_SCHAT_TLL, user_active_msg_chat_key
+from app.core.config.support.redis.keys.schat_active_msg import CUSTOMER_ACTIVE_MSG_SCHAT_TLL, customer_active_msg_chat_key
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.redis import redis_cache
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
@@ -31,13 +31,13 @@ class HandleManagerMessageUC:
 
     async def _touch_chat_idle(self, user_id: int):
         await self.redis_keyspace.string.add(
-            user_active_msg_chat_key(user_id),
+            customer_active_msg_chat_key(user_id),
             str(user_id),
-            ex=USER_ACTIVE_MSG_SCHAT_TLL,
+            ex=CUSTOMER_ACTIVE_MSG_SCHAT_TLL,
         )
     
-    @redis_cache(key_builder=chat_schat_cache_key, ttl=USER_SCHAT_CACHE_TTL, response_model=ChatRead)
-    async def __user_chat(self, chat_id: int) -> Optional[ChatRead]:
+    @redis_cache(key_builder=chat_schat_cache_key, ttl=SCHAT_CACHE_TTL, response_model=ChatRead)
+    async def __customer_chat(self, chat_id: int) -> Optional[ChatRead]:
         chat = await is_exists(
             self.chat_repository.get_by_is_not_closed(chat_id=chat_id),
             ChatNotFound(),
@@ -45,7 +45,7 @@ class HandleManagerMessageUC:
         return ChatRead.model_validate(chat)
     
     async def execute(self, chat_id: int, manager_text: str) -> None:
-        chat = await self.__user_chat(chat_id)
+        chat = await self.__customer_chat(chat_id)
         await self._touch_chat_idle(user_id=chat.user_id)
 
         message = ChatMessageModel(

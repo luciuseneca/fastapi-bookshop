@@ -9,13 +9,13 @@ from fastapi import (
     Query,
     status,
 )
-from app.user.api.dependencies import auth_client, auth_user_optional
+from app.user.api.dependencies import auth_customer, auth_customer_optional
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.models import CustomerEventENUM
 from app.user.services.infrastructure.rabbitmq.producer.reco_events import (
-    publish_user_personal_books_reco_rmq,
-    publish_user_personal_books_reco_rmq_safe,
+    publish_customer_personal_books_reco_rmq,
+    publish_customer_personal_books_reco_rmq_safe,
 )
 from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
 from app.product.api.events.book.personal_reco import BookPersonalRecoEVENT, BookSearchEventMeta
@@ -56,10 +56,10 @@ book_router = APIRouter(
 @inject
 async def get_main_book_recommendations(
     book_recommendations: FromDishka[BooksMainRecommendationsQH],
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
     encoded_cursor: str | None = Query(None, max_length=512),
 ) -> BooksMainRecoRESP:
-    page = await book_recommendations.for_user(
+    page = await book_recommendations.for_customer(
         user_id=user.sub,
         encoded_cursor=encoded_cursor,
     )
@@ -112,7 +112,7 @@ async def filter_books_router(
 async def detail_book_router(
     book_slug: str,
     book: FromDishka[BookDetailQH],
-    user: CustomerAuthorizedREQT | None = Depends(auth_user_optional),
+    user: CustomerAuthorizedREQT | None = Depends(auth_customer_optional),
 ) -> BookDetailRESP:
     book = await book.get_book(book_slug)
 
@@ -123,7 +123,7 @@ async def detail_book_router(
             book_id=book.id,
         )
 
-        await publish_user_personal_books_reco_rmq_safe(
+        await publish_customer_personal_books_reco_rmq_safe(
             routing_key="events.view",
             event=event,
             correlation_id=str(user.sub),
@@ -178,7 +178,7 @@ async def search_category_books_by_author_name_router(
     category_books_search: FromDishka[CategoryBooksSearchQH],
     filters: CategoryBooksByAuthorNameREQT = Depends(),
     pagination: CursorEncodedPaginationREQT = Depends(),
-    user: CustomerAuthorizedREQT | None = Depends(auth_user_optional),
+    user: CustomerAuthorizedREQT | None = Depends(auth_customer_optional),
 ) -> BooksPreviewPaginationRESP:
     result = await category_books_search.by_author(
         filters=filters,
@@ -196,7 +196,7 @@ async def search_category_books_by_author_name_router(
             ).model_dump(),
         )
 
-        await publish_user_personal_books_reco_rmq_safe(
+        await publish_customer_personal_books_reco_rmq_safe(
             routing_key="events.search",
             event=event,
             correlation_id=str(user.sub),
@@ -215,7 +215,7 @@ async def search_category_books_by_title_router(
     category_books_search: FromDishka[CategoryBooksSearchQH],
     filters: CategoryBooksByTitleREQT = Depends(),
     pagination: CursorEncodedPaginationREQT = Depends(),
-    user: CustomerAuthorizedREQT | None = Depends(auth_user_optional),
+    user: CustomerAuthorizedREQT | None = Depends(auth_customer_optional),
 ) -> BooksPreviewPaginationRESP:
     result = await category_books_search.by_title(
         filters=filters,
@@ -233,7 +233,7 @@ async def search_category_books_by_title_router(
             ).model_dump(),
         )
 
-        await publish_user_personal_books_reco_rmq_safe(
+        await publish_customer_personal_books_reco_rmq_safe(
             routing_key="events.search",
             event=event,
             correlation_id=str(user.sub),
@@ -284,14 +284,14 @@ async def run_update_books_popularity():
 )
 async def handle_personalized_reco_event_router(
     event: BookPersonalRecoEVENT,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     user_event = CustomerPersonalRecoEVENT(
         user_id=user.sub,
         **event.model_dump(),
     )
 
-    await publish_user_personal_books_reco_rmq(
+    await publish_customer_personal_books_reco_rmq(
         routing_key=f"events.{event.type}",
         event=user_event,
         correlation_id=str(user.sub),

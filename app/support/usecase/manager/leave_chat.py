@@ -1,4 +1,4 @@
-from app.core.config.support.redis.cache.customer_schat import user_chat_cache_key
+from app.core.config.support.redis.cache.customer_schat import customer_chat_cache_key
 from app.core.config.support.redis.pubsub import schat_channel
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
@@ -35,7 +35,7 @@ class ManagerLeaveChatUC:
         unassign_manager_from_chat(chat)
         await self._transaction.commit()
 
-        await self.redis_keyspace.key.remove(user_chat_cache_key(chat.user_id))
+        await self.redis_keyspace.key.remove(customer_chat_cache_key(chat.user_id))
 
         await self.redis_pubsub.publish(schat_channel(chat_id), {
             WSMessageKeysEnum.TYPE: WSMessageTypeEnum.SYSTEM,

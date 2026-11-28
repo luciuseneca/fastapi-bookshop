@@ -200,7 +200,7 @@ class BookSQLAlchemyREPO(BaseSQLAlchemyREPO[BookModel]):
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def get_list_by_wishlist_user_id(self, user_id: int) -> List[BookModel]:
+    async def get_list_by_wishlist_customer_id(self, user_id: int) -> List[BookModel]:
         result = await self.session.execute(
             select(BookModel)
             .join(WishlistModel, WishlistModel.book_id == BookModel.id)

@@ -1,6 +1,6 @@
-from app.core.config.support.redis.cache.customer_schat import chat_schat_cache_key, user_chat_cache_key
+from app.core.config.support.redis.cache.customer_schat import chat_schat_cache_key, customer_chat_cache_key
 from app.core.config.support.redis.pubsub import schat_channel
-from app.core.config.support.redis.keys.schat_active_msg import user_active_msg_chat_key
+from app.core.config.support.redis.keys.schat_active_msg import customer_active_msg_chat_key
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.service.infrastructure.redis.clients import RedisClient
@@ -22,21 +22,21 @@ class CloseChatUC:
         self.redis_keyspace = redis_keyspace
         self.chat_repository = chat_repository
     
-    async def by_user(self, user_id: int) -> None:
+    async def by_customer(self, user_id: int) -> None:
         try:
             chat = await is_exists(
-                self.chat_repository.get_by_user_id(user_id=user_id),
+                self.chat_repository.get_by_customer_id(user_id=user_id),
                 ChatNotFound(),
             )
 
             close_chat(chat)
             await self._transaction.commit()
 
-            await self.redis_keyspace.key.remove(user_chat_cache_key(user_id))
+            await self.redis_keyspace.key.remove(customer_chat_cache_key(user_id))
             await self.redis_keyspace.key.remove(chat_schat_cache_key(chat.id))
         except ChatNotFound:
-            await self.redis_keyspace.key.remove(user_chat_cache_key(user_id))
-            await self.redis_keyspace.key.remove(user_active_msg_chat_key(user_id))
+            await self.redis_keyspace.key.remove(customer_chat_cache_key(user_id))
+            await self.redis_keyspace.key.remove(customer_active_msg_chat_key(user_id))
             return
 
         await self.redis_pubsub.publish(schat_channel(chat.id), {
@@ -55,7 +55,7 @@ class CloseChatUC:
             close_chat(chat)
             await self._transaction.commit()
 
-            await self.redis_keyspace.key.remove(user_chat_cache_key(user_id))
+            await self.redis_keyspace.key.remove(customer_chat_cache_key(user_id))
             await self.redis_keyspace.key.remove(chat_schat_cache_key(chat_id))
         except ChatNotFound:
             await self.redis_keyspace.key.remove(chat_schat_cache_key(chat_id))

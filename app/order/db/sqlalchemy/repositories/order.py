@@ -57,7 +57,7 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_by_id_for_user(
+    async def get_by_id_for_customer(
         self,
         order_id: int,
         user_id: int,
@@ -69,7 +69,7 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         result = await self.session.execute(stmt)
         return result.unique().scalar_one_or_none()
 
-    async def get_last_for_user(
+    async def get_last_for_customer(
         self,
         user_id: int,
     ) -> Optional[OrderModel]:
@@ -82,7 +82,7 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         result = await self.session.execute(stmt)
         return result.unique().scalar_one_or_none()
 
-    async def get_list_for_user(
+    async def get_list_for_customer(
         self,
         user_id: int,
         status: Optional[OrderStatusENUM] = None,

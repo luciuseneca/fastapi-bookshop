@@ -11,7 +11,7 @@ class ChatMsgSQLAlchemyRepository(BaseSQLAlchemyREPO[ChatMessageModel]):
             model=ChatMessageModel,
         )
 
-    async def get_list_by_chat_and_user_id(self, user_id: int) -> List[ChatMessageModel]:
+    async def get_list_by_chat_and_customer_id(self, user_id: int) -> List[ChatMessageModel]:
         stmt = (
             select(self.model).join(
                 ChatModel, self.model.chat_id == ChatModel.id

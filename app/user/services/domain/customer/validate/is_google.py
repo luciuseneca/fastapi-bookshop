@@ -1,6 +1,6 @@
 from app.user.db.postgres.models import UserModel, OAuthProviderENUM
 
-def is_google_user(user: UserModel) -> bool:
+def is_google_customer(user: UserModel) -> bool:
     return user.oauth_provider == OAuthProviderENUM.GOOGLE
 
 

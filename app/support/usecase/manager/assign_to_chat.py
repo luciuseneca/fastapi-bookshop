@@ -1,4 +1,4 @@
-from app.core.config.support.redis.cache.customer_schat import user_chat_cache_key
+from app.core.config.support.redis.cache.customer_schat import customer_chat_cache_key
 from app.core.config.support.redis.pubsub import schat_channel
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
@@ -51,7 +51,7 @@ class AssignManagerToChatUC:
             await self._transaction.commit()
 
             # у пользователя закэширован чат без менеджера — сбрасываем
-            await self.redis_keyspace.key.remove(user_chat_cache_key(chat.user_id))
+            await self.redis_keyspace.key.remove(customer_chat_cache_key(chat.user_id))
 
             await self._send_redis_event(
                 chat_id=chat_id,

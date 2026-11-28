@@ -11,7 +11,7 @@ from app.user.db.postgres.models import UserRoleENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 
 @pytest.fixture
-def fake_user_repository() -> CustomerSQLAlchemyREPO:
+def fake_customer_repository() -> CustomerSQLAlchemyREPO:
     fake = Mock(spec=CustomerSQLAlchemyREPO)
 
     fake.get_by_email_and_active = AsyncMock()
@@ -32,7 +32,7 @@ def fake_otp_repository() -> OtpAuthSession:
 
 
 @pytest.fixture
-def fake_user():
+def fake_customer():
     user = MagicMock()
     user.email = user_test_conf.email
     user.password = user_test_conf.password

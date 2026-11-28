@@ -4,7 +4,7 @@ from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import HasIdCondition, Filter
 from app.shared.db.qdrant.base_repository import BaseQdrantREPO
 
-USER_RECO_PROFILE_COLLECTION = "user_reco_profile"
+CUSTOMER_RECO_PROFILE_COLLECTION = "user_reco_profile"
 
 @dataclass(slots=True)
 class CustomerQdrantSimilarDTO:
@@ -22,10 +22,10 @@ class CustomerRecoProfileQdrantREPO(BaseQdrantREPO):
     ):
         super().__init__(
             qdrant_client=qdrant_client,
-            collection_name=USER_RECO_PROFILE_COLLECTION,
+            collection_name=CUSTOMER_RECO_PROFILE_COLLECTION,
         )
 
-    async def find_similar_users(
+    async def find_similar_customers(
         self,
         vector: list[float],
         limit: int = 50,

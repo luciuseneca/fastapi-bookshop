@@ -1,4 +1,4 @@
-def user_active_msg_chat_key(*args, **kwargs):
+def customer_active_msg_chat_key(*args, **kwargs):
     user_id = kwargs.get("user_id")
     
     if user_id is None and args:
@@ -9,4 +9,4 @@ def user_active_msg_chat_key(*args, **kwargs):
             
     return f"user:schat-active:{user_id}"
 
-USER_ACTIVE_MSG_SCHAT_TLL = 3600
+CUSTOMER_ACTIVE_MSG_SCHAT_TLL = 3600

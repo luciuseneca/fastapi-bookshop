@@ -7,14 +7,14 @@ from fastapi import (
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.models import CustomerEventENUM
-from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_user_personal_books_reco_rmq_safe
+from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_customer_personal_books_reco_rmq_safe
 from app.product.api.events.book.personal_reco import BookRatingEventMeta
 from app.product.api.requests.review.write import ReviewWriteREQT
 from app.product.api.responses.review.preview import ReviewsPreviewPaginationRESP
 from app.product.service.infrastructure.query_handlers.review.filter import BookReviewFilterQH
 from app.product.service.usecase.review.write import WriteReview
 from app.shared.api.requests.offset_pagination import OffsetPagination
-from app.user.api.dependencies import auth_client
+from app.user.api.dependencies import auth_customer
 from dishka.integrations.fastapi import inject
 
 book_review_router = APIRouter(prefix="/reviews", tags=["⭐ Отзывы Книг"])
@@ -45,7 +45,7 @@ async def reviews_by_book_router(
 async def write_review_router(
     review_data: ReviewWriteREQT,
     write_review: FromDishka[WriteReview],
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     await write_review.for_book(
         user=user,
@@ -59,7 +59,7 @@ async def write_review_router(
         metadata=BookRatingEventMeta(rating=review_data.rating).model_dump(),
     )
 
-    await publish_user_personal_books_reco_rmq_safe(
+    await publish_customer_personal_books_reco_rmq_safe(
         routing_key="events.rating",
         event=event,
         correlation_id=str(user.sub),

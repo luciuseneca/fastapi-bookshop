@@ -8,7 +8,7 @@ from aio_pika.abc import (
 from app.user.api.events.customer.personal_reco import (
     CustomerPersonalRecoEVENT,
 )
-from app.user.services.infrastructure.rabbitmq.producer.reco_events import USER_EVENTS_EXCHANGE_NAME
+from app.user.services.infrastructure.rabbitmq.producer.reco_events import CUSTOMER_EVENTS_EXCHANGE_NAME
 from app.product.service.usecase.book.personal_reco import BookPersonalRecoForCustomerUC
 from app.shared.service.infrastructure.dishka.base import get_container
 from app.shared.service.infrastructure.rabbitmq.connection import (
@@ -18,7 +18,7 @@ from app.shared.service.infrastructure.rabbitmq.connection import (
 logger = logging.getLogger(__name__)
 
 PERSONAL_RECO_QUEUE_NAME = "personal_book_reco"
-USER_EVENTS_DLX_NAME = "user_events_dlx"
+CUSTOMER_EVENTS_DLX_NAME = "user_events_dlx"
 PERSONAL_RECO_EVENTS_DLQ_NAME = "personal_book_reco_dlq"
 
 async def _declare_topology() -> AbstractQueue:
@@ -26,13 +26,13 @@ async def _declare_topology() -> AbstractQueue:
     await channel.set_qos(prefetch_count=10)
 
     exchange = await channel.declare_exchange(
-        USER_EVENTS_EXCHANGE_NAME,
+        CUSTOMER_EVENTS_EXCHANGE_NAME,
         aio_pika.ExchangeType.TOPIC,
         durable=True,
     )
 
     dlx = await channel.declare_exchange(
-        USER_EVENTS_DLX_NAME,
+        CUSTOMER_EVENTS_DLX_NAME,
         aio_pika.ExchangeType.FANOUT,
         durable=True,
     )
@@ -41,7 +41,7 @@ async def _declare_topology() -> AbstractQueue:
         PERSONAL_RECO_QUEUE_NAME,
         durable=True,
         arguments={
-            "x-dead-letter-exchange": USER_EVENTS_DLX_NAME,
+            "x-dead-letter-exchange": CUSTOMER_EVENTS_DLX_NAME,
         },
     )
 

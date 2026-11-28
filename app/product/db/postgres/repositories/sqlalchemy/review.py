@@ -61,7 +61,7 @@ class BookReviewSQLAlchemyREPO(BaseSQLAlchemyREPO[ReviewModel]):
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
-    async def get_by_book_and_user_id(self, filters: BookReviewOFCustomer) -> ReviewModel | None:
+    async def get_by_book_and_customer_id(self, filters: BookReviewOFCustomer) -> ReviewModel | None:
         stmt = select(self.model).where(
             self.model.book_id == filters.book_id,
             self.model.user_id == filters.user_id,

@@ -10,15 +10,15 @@ settings = get_settings()
 async def test_login_router_success(
     mock_send_email,
     async_client,
-    user_login_reqt,
-    user_db,
+    customer_login_reqt,
+    customer_db,
     clean_redis,
 ):
     response = await async_client.post(
     "/users/login",
     json={
-        "email": user_login_reqt.email,
-        "password": user_login_reqt.password,
+        "email": customer_login_reqt.email,
+        "password": customer_login_reqt.password,
     },
 )
 

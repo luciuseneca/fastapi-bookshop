@@ -12,7 +12,7 @@ class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
             model=CartModel,
         )
 
-    async def get_by_user_id(self, user_id: int) -> CartModel | None:
+    async def get_by_customer_id(self, user_id: int) -> CartModel | None:
         result = await self.session.execute(
             select(self.model)
             .where(self.model.user_id == user_id)
@@ -24,14 +24,14 @@ class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
         )
         return result.scalar_one_or_none()
 
-    async def clear_by_user_id(self, user_id: int) -> None:
+    async def clear_by_customer_id(self, user_id: int) -> None:
         """Удаляет все позиции из корзины пользователя (саму корзину оставляет)."""
         cart_ids = select(CartModel.id).where(CartModel.user_id == user_id)
         await self.session.execute(
             delete(CartItemModel).where(CartItemModel.cart_id.in_(cart_ids))
         )
 
-    async def remove_items_by_user_and_books(
+    async def remove_items_by_customer_and_books(
         self,
         user_id: int,
         book_ids: list[int],

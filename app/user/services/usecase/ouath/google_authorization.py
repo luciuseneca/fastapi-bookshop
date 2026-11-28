@@ -3,10 +3,10 @@ from app.user.db.postgres.models import UserModel, OAuthProviderENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.customer.oauth import OAuthProviderMismatchERR, GoogleAccountSecurityERR
-from app.user.services.domain.customer.validate.is_google import is_google_user, is_invalid_google_account
-from app.user.services.domain.customer.validate.exists import is_user_found
-from app.user.services.domain.customer.make_oauth import user_make_is_google
-from app.user.services.domain.customer.validate.is_oauth import is_not_oauth_user
+from app.user.services.domain.customer.validate.is_google import is_google_customer, is_invalid_google_account
+from app.user.services.domain.customer.validate.exists import is_customer_found
+from app.user.services.domain.customer.make_oauth import customer_make_is_google
+from app.user.services.domain.customer.validate.is_oauth import is_not_oauth_customer
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
 from app.user.services.infrastructure.jwt.decode import jwt_decode
@@ -29,16 +29,16 @@ class CustomerGoogleAuthorizationUC:
     async def authorize(self, user_data: CustomerOauthREQT) -> str:
         user = await self.user_repository.get_by_email(user_data.email)
 
-        if is_user_found(user):
-            if is_google_user(user):
+        if is_customer_found(user):
+            if is_google_customer(user):
                 if is_invalid_google_account(
                     user=user,
                     oauth_id=user_data.oauth_id,
                 ):
                     raise GoogleAccountSecurityERR()
                 
-            elif is_not_oauth_user(user):
-                user_make_is_google(
+            elif is_not_oauth_customer(user):
+                customer_make_is_google(
                     user=user,
                     oauth_id=user_data.oauth_id,
                 )

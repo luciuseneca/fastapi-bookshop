@@ -1,6 +1,6 @@
 from app.user.db.postgres.models import UserModel
 
-def user_update_credentials(
+def customer_update_credentials(
     user: UserModel,
     password: str,
     username: str,

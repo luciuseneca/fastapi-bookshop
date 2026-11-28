@@ -13,7 +13,7 @@ class ChatSQLAlchemyRepository(BaseSQLAlchemyREPO[ChatModel]):
             model=ChatModel,
         )
 
-    async def get_by_user_id(self, user_id: int) -> Optional[ChatModel]:
+    async def get_by_customer_id(self, user_id: int) -> Optional[ChatModel]:
         stmt = select(self.model).where(
             self.model.user_id == user_id,
             self.model.is_closed.is_(False),

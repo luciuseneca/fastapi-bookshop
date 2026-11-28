@@ -1,4 +1,4 @@
-from app.core.config.support.redis.cache.customer_schat import USER_SCHAT_CACHE_TTL, user_chat_cache_key
+from app.core.config.support.redis.cache.customer_schat import SCHAT_CACHE_TTL, customer_chat_cache_key
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.redis import redis_cache
 from app.support.api.responses.chat import ChatRead
@@ -10,11 +10,11 @@ class ChatFilterQH:
     def __init__(self, chat_repository: ChatSQLAlchemyRepository):
         self.chat_repository = chat_repository
 
-    @redis_cache(key_builder=user_chat_cache_key, ttl=USER_SCHAT_CACHE_TTL, response_model=ChatRead)
-    async def get_or_create_user_chat(self, user_id: int) -> ChatRead:
+    @redis_cache(key_builder=customer_chat_cache_key, ttl=SCHAT_CACHE_TTL, response_model=ChatRead)
+    async def get_or_create_customer_chat(self, user_id: int) -> ChatRead:
         try:
             chat = await is_exists(
-                self.chat_repository.get_by_user_id(user_id=int(user_id)),
+                self.chat_repository.get_by_customer_id(user_id=int(user_id)),
                 ChatNotFound(),
             )
         except ChatNotFound:

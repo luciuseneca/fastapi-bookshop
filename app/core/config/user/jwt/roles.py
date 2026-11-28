@@ -1,10 +1,10 @@
-AUTHORIZED_USER = "authorized_user"
+AUTHORIZED_CUSTOMER = "authorized_user"
 UNAUTHORIZED_USER = "unauthorized_user"
 AUTHORIZED_MANAGER = "authorized_manager"
 
 # UserRoleENUM.value -> роль в access-токене
 _CLIENT_ROLE_TO_JWT_ROLE = {
-    "user": AUTHORIZED_USER,
+    "user": AUTHORIZED_CUSTOMER,
     "manager": AUTHORIZED_MANAGER,
 }
 
@@ -17,4 +17,4 @@ def client_role_to_jwt_role(client_role) -> str:
     обычного пользователя, чтобы не выдать лишних прав.
     """
     role_value = getattr(client_role, "value", client_role)
-    return _CLIENT_ROLE_TO_JWT_ROLE.get(role_value, AUTHORIZED_USER)
+    return _CLIENT_ROLE_TO_JWT_ROLE.get(role_value, AUTHORIZED_CUSTOMER)

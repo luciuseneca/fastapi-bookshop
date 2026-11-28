@@ -19,5 +19,5 @@ def cart_item_repository(db_session):
 
 
 @pytest.fixture
-def user_repository(db_session):
+def customer_repository(db_session):
     return CustomerSQLAlchemyREPO(session=db_session)

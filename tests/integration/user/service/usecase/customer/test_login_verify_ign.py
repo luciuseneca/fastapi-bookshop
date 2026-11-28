@@ -12,15 +12,15 @@ from app.core.config.base import get_settings
 settings = get_settings()
 
 @pytest.mark.asyncio
-async def test_user_login_confirm_success(
-    user_authorization_usecase,
-    user_db,
+async def test_customer_login_confirm_success(
+    customer_authorization_usecase,
+    customer_db,
     otp_auth_session,
     jwt_refresh_session,
     clean_redis,
 ):
     otp = OtpDTO(
-        owner=user_db.email,
+        owner=customer_db.email,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -32,7 +32,7 @@ async def test_user_login_confirm_success(
         otp=otp.code,
     )
 
-    tokens = await user_authorization_usecase.login_confirm(user_data)
+    tokens = await customer_authorization_usecase.login_confirm(user_data)
 
     assert tokens.access_token
     assert tokens.refresh_token
@@ -46,14 +46,14 @@ async def test_user_login_confirm_success(
 
 
 @pytest.mark.asyncio
-async def test_user_login_confirm_invalid_code(
-    user_authorization_usecase,
-    user_db,
+async def test_customer_login_confirm_invalid_code(
+    customer_authorization_usecase,
+    customer_db,
     otp_auth_session,
     clean_redis,
 ):
     otp = OtpDTO(
-        owner=user_db.email,
+        owner=customer_db.email,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -66,12 +66,12 @@ async def test_user_login_confirm_invalid_code(
     )
 
     with pytest.raises(OtpInvalidERR):
-        await user_authorization_usecase.login_confirm(reqt)
+        await customer_authorization_usecase.login_confirm(reqt)
 
 
 @pytest.mark.asyncio
-async def test_user_login_confirm_expired_session(
-    user_authorization_usecase,
+async def test_customer_login_confirm_expired_session(
+    customer_authorization_usecase,
 ):
     reqt = CustomerAuthConfirmREQT(
         session_id=otp_generate_session_id(),
@@ -79,12 +79,12 @@ async def test_user_login_confirm_expired_session(
     )
 
     with pytest.raises(OtpExpiredERR):
-        await user_authorization_usecase.login_confirm(reqt)
+        await customer_authorization_usecase.login_confirm(reqt)
 
 
 @pytest.mark.asyncio
-async def test_user_login_confirm_user_not_found(
-    user_authorization_usecase,
+async def test_customer_login_confirm_customer_not_found(
+    customer_authorization_usecase,
     otp_auth_session,
     clean_redis,
 ):
@@ -102,4 +102,4 @@ async def test_user_login_confirm_user_not_found(
     )
 
     with pytest.raises(CustomerNotFoundERR):
-        await user_authorization_usecase.login_confirm(reqt)
+        await customer_authorization_usecase.login_confirm(reqt)

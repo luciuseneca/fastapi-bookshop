@@ -1,4 +1,4 @@
-def user_chat_cache_key(*args, **kwargs):
+def customer_chat_cache_key(*args, **kwargs):
     user_id = kwargs.get("user_id")
     
     if user_id is None and args:
@@ -22,4 +22,4 @@ def chat_schat_cache_key(*args, **kwargs):
     return f"cache:schat:chat:{chat_id}"
 
 
-USER_SCHAT_CACHE_TTL = 300
+SCHAT_CACHE_TTL = 300

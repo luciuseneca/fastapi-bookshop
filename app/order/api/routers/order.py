@@ -9,7 +9,7 @@ from fastapi import (
     status,
 )
 
-from app.user.api.dependencies import auth_client
+from app.user.api.dependencies import auth_customer
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.core.config.base import get_settings
@@ -39,7 +39,7 @@ order_router = APIRouter(prefix="/orders", tags=["⚜ Заказы"])
 async def purchase_books_router(
     data: OrderCreateREQT,
     session: SessionDependency,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     purchase = BuyBooks(
         transaction=SQLAlchemyTransaction(session),
@@ -60,7 +60,7 @@ async def purchase_books_router(
 )
 async def purchase_cart_router(
     session: SessionDependency,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     buy_books = BuyBooks(
         transaction=SQLAlchemyTransaction(session),

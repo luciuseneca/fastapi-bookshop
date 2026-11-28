@@ -20,7 +20,7 @@ class BooksQdrantREPO(BaseQdrantREPO):
             collection_name=BOOKS_COLLECTION,
         )
 
-    async def recommendations_for_user_profile(
+    async def recommendations_for_customer_profile(
         self,
         vector: list[float],
         limit: int = 20,

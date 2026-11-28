@@ -6,7 +6,7 @@ from fastapi import (
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.db.postgres.models import CustomerEventENUM
-from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_user_personal_books_reco_rmq_safe
+from app.user.services.infrastructure.rabbitmq.producer.reco_events import publish_customer_personal_books_reco_rmq_safe
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.core.db.postgres import SessionDependency
 from app.order.db.sqlalchemy.repositories.cart import CartItemSQLAlchemyRepository, CartSQLAlchemyRepository
@@ -16,23 +16,24 @@ from app.order.usecase.query_handlers.wishlist.filter import WishlistFilterQH
 from app.order.usecase.wishlist.add_item import AddBookToWishlist
 from app.order.usecase.wishlist.remove_item import RemoveBookFromWishlist
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.user.api.dependencies import auth_client
+from app.user.api.dependencies import auth_customer
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 
 wishlist_router = APIRouter(prefix="/wishlist", tags=["❤️ Избранное"])
 
 @wishlist_router.get(
     "/by/user",
+    name="wishlist_user_booklist_router",
     summary="Список Избранных Книг Пользователя",
     status_code=status.HTTP_200_OK,
 )
-async def wishlist_user_booklist_router(
+async def wishlist_customer_booklist_router(
     session: SessionDependency,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     repo = BookSQLAlchemyREPO(session)
     query = WishlistFilterQH(book_repository=repo)
-    return await query.get_wishlist_items_by_user(user_id=user.sub)
+    return await query.get_wishlist_items_by_customer(user_id=user.sub)
 
 
 @wishlist_router.delete(
@@ -43,7 +44,7 @@ async def wishlist_user_booklist_router(
 async def remove_item_from_wishlist_router(
     book_id: int,
     session: SessionDependency,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     wishlist_book = RemoveBookFromWishlist(
         transaction=SQLAlchemyTransaction(session),
@@ -58,7 +59,7 @@ async def remove_item_from_wishlist_router(
         book_id=book_id,
     )
 
-    await publish_user_personal_books_reco_rmq_safe(
+    await publish_customer_personal_books_reco_rmq_safe(
         routing_key="events.wishlist_remove",
         event=event,
         correlation_id=str(user.sub),
@@ -75,7 +76,7 @@ async def remove_item_from_wishlist_router(
 async def add_item_to_wishlist_router(
     session: SessionDependency,
     book_id: int,
-    user: CustomerAuthorizedREQT = Depends(auth_client),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     wishlist_book = AddBookToWishlist(
         transaction=SQLAlchemyTransaction(session),
@@ -90,7 +91,7 @@ async def add_item_to_wishlist_router(
         book_id=book_id,
     )
 
-    await publish_user_personal_books_reco_rmq_safe(
+    await publish_customer_personal_books_reco_rmq_safe(
         routing_key="events.wishlist_add",
         event=event,
         correlation_id=str(user.sub),

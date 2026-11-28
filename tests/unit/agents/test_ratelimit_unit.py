@@ -77,7 +77,7 @@ async def test_blocks_above_minute_limit():
 
 
 @pytest.mark.asyncio
-async def test_limits_are_per_user():
+async def test_limits_are_per_customer():
     limiter = AgentRateLimiter(FakeRedis())
 
     for _ in range(MINUTE_LIMIT):

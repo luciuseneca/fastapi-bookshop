@@ -5,9 +5,9 @@ from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_ti
 
 @pytest.mark.asyncio
 @patch("app.user.services.usecase.customer.logout.jwt_decode")
-async def test_user_logout_from_device_success(
+async def test_customer_logout_from_device_success(
     mock_jwt_decode,
-    user_logout_usecase,
+    customer_logout_usecase,
     jwt_refresh_session,
 ):
     settings = get_settings()
@@ -30,16 +30,16 @@ async def test_user_logout_from_device_success(
     )
     assert await jwt_refresh_session.is_exists(jti)
 
-    await user_logout_usecase.from_device("refresh_token")
+    await customer_logout_usecase.from_device("refresh_token")
 
     assert not await jwt_refresh_session.is_exists(jti)
 
 
 @pytest.mark.asyncio
 @patch("app.user.services.usecase.customer.logout.jwt_decode")
-async def test_user_logout_from_all_devices_success(
+async def test_customer_logout_from_all_devices_success(
     mock_jwt_decode,
-    user_logout_usecase,
+    customer_logout_usecase,
     jwt_refresh_session,
 ):
     settings = get_settings()
@@ -70,7 +70,7 @@ async def test_user_logout_from_all_devices_success(
     assert await jwt_refresh_session.is_exists(jti_1)
     assert await jwt_refresh_session.is_exists(jti_2)
 
-    await user_logout_usecase.from_all_devices("refresh_token")
+    await customer_logout_usecase.from_all_devices("refresh_token")
 
     assert not await jwt_refresh_session.is_exists(jti_1)
     assert not await jwt_refresh_session.is_exists(jti_2)

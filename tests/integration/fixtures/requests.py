@@ -6,7 +6,7 @@ from app.core.config.user.test.dto import user_test_conf, user_google_test_conf
 
 # user
 @pytest.fixture
-def user_login_reqt():
+def customer_login_reqt():
     return CustomerLoginREQT(
         email=user_test_conf.email,
         password=user_test_conf.password,
@@ -14,7 +14,7 @@ def user_login_reqt():
 
 
 @pytest.fixture
-def user_register_reqt():
+def customer_register_reqt():
     return CustomerRegisterREQT(
         email=user_test_conf.email,
         username=user_test_conf.username,
@@ -23,7 +23,7 @@ def user_register_reqt():
 
 
 @pytest.fixture
-def user_google_reqt():
+def customer_google_reqt():
     return CustomerOauthREQT(
         email=user_google_test_conf.email,
         username=user_google_test_conf.username,

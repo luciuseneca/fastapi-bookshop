@@ -22,8 +22,8 @@ class ChatMessagesFilterQH:
     def __init__(self, message_repository: ChatMsgSQLAlchemyRepository):
         self.message_repository = message_repository
     
-    async def get_user_chat_history(self, user_id: int):
-        history_messages = await self.message_repository.get_list_by_chat_and_user_id(user_id=user_id)
+    async def get_customer_chat_history(self, user_id: int):
+        history_messages = await self.message_repository.get_list_by_chat_and_customer_id(user_id=user_id)
 
         return [
             ChatMessageSchema.model_validate(msg).model_dump()

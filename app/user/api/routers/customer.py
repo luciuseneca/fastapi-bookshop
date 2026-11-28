@@ -19,26 +19,27 @@ from app.user.services.usecase.customer.logout import CustomerLogoutUC
 from app.user.api.responses.customer.succes_otp_send import succes_otp_sending_to_email_resp
 from app.core.config.user.customer.router_urls import (
     USER_BASE_URL_CONF,
-    USER_LOGIN_URL_CONF,
-    USER_LOGIN_VERIFY_URL_CONF,
-    USER_LOGOUT_ALL_URL_CONF,
-    USER_LOGOUT_URL_CONF,
-    USER_REGISTER_URL_CONF,
-    USER_REGISTER_VERIFY_URL_CONF,
+    CUSTOMER_LOGIN_URL_CONF,
+    CUSTOMER_LOGIN_VERIFY_URL_CONF,
+    CUSTOMER_LOGOUT_ALL_URL_CONF,
+    CUSTOMER_LOGOUT_URL_CONF,
+    CUSTOMER_REGISTER_URL_CONF,
+    CUSTOMER_REGISTER_VERIFY_URL_CONF,
 )
 
-user_router = APIRouter(
+customer_router = APIRouter(
     prefix=USER_BASE_URL_CONF,
     tags=["👨‍💻 Пользователи"],
 )
 
-@user_router.post(
-    USER_REGISTER_URL_CONF,
+@customer_router.post(
+    CUSTOMER_REGISTER_URL_CONF,
+    name="register_user_router",
     summary="Регистрация Пользователя",
     status_code=status.HTTP_201_CREATED,
 )
 @inject
-async def register_user_router(
+async def register_customer_router(
     user_data: CustomerRegisterREQT,
     user_authentication: FromDishka[CustomerAuthenticationUC],
 ):
@@ -46,13 +47,14 @@ async def register_user_router(
     return succes_otp_sending_to_email_resp(otp_session_id)
 
 
-@user_router.post(
-    USER_LOGIN_URL_CONF,
+@customer_router.post(
+    CUSTOMER_LOGIN_URL_CONF,
+    name="login_user_router",
     summary="Вход Пользователя",
     status_code=status.HTTP_200_OK,
 )
 @inject
-async def login_user_router(
+async def login_customer_router(
     user_data: CustomerLoginREQT,
     user_authentication: FromDishka[CustomerAuthenticationUC],
 ):
@@ -60,13 +62,14 @@ async def login_user_router(
     return succes_otp_sending_to_email_resp(otp_session_id)
 
 
-@user_router.post(
-    USER_LOGIN_VERIFY_URL_CONF,
+@customer_router.post(
+    CUSTOMER_LOGIN_VERIFY_URL_CONF,
+    name="user_login_confirm_router",
     summary="Подтвердить Вход",
     status_code=status.HTTP_200_OK,
 )
 @inject
-async def user_login_confirm_router(
+async def customer_login_confirm_router(
     user_data: CustomerAuthConfirmREQT,
     response: Response,
     user_authorization: FromDishka[CustomerAuthorizationUC],
@@ -79,13 +82,14 @@ async def user_login_confirm_router(
     return JwtAccessTokenRESP(access_token=jwt.access_token)
 
 
-@user_router.post(
-    USER_REGISTER_VERIFY_URL_CONF,
+@customer_router.post(
+    CUSTOMER_REGISTER_VERIFY_URL_CONF,
+    name="user_register_confirm_router",
     summary="Подтвердить Регистрацию",
     status_code=status.HTTP_200_OK,
 )
 @inject
-async def user_register_confirm_router(
+async def customer_register_confirm_router(
     user_data: CustomerAuthConfirmREQT,
     response: Response,
     user_authorization: FromDishka[CustomerAuthorizationUC],
@@ -98,13 +102,14 @@ async def user_register_confirm_router(
     return JwtAccessTokenRESP(access_token=jwt.access_token)
 
 
-@user_router.post(
-    USER_LOGOUT_URL_CONF,
+@customer_router.post(
+    CUSTOMER_LOGOUT_URL_CONF,
+    name="user_logout_router",
     summary="Выход Из Аккаунта",
     status_code=status.HTTP_204_NO_CONTENT,
 )
 @inject
-async def user_logout_router(
+async def customer_logout_router(
     response: Response,
     user_logout: FromDishka[CustomerLogoutUC],
     refresh_token: str = Depends(get_jwt_refresh_cookie),
@@ -116,13 +121,14 @@ async def user_logout_router(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@user_router.post(
-    USER_LOGOUT_ALL_URL_CONF,
+@customer_router.post(
+    CUSTOMER_LOGOUT_ALL_URL_CONF,
+    name="user_logout_all_sessions_router",
     summary="Выход Со Всех Устройств",
     status_code=status.HTTP_204_NO_CONTENT,
 )
 @inject
-async def user_logout_all_sessions_router(
+async def customer_logout_all_sessions_router(
     response: Response,
     user_logout: FromDishka[CustomerLogoutUC],
     refresh_token: str = Depends(get_jwt_refresh_cookie),
@@ -134,10 +140,10 @@ async def user_logout_all_sessions_router(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@user_router.post("/qdrant/init/collection")
+@customer_router.post("/qdrant/init/collection")
 @inject
-async def create_collect(user_reco_profile_qdrant_collection: FromDishka[CustomerRecoProfileQdrantCollection]):
-    await user_reco_profile_qdrant_collection.init_collection()
+async def create_collect(customer_reco_profile_qdrant_collection: FromDishka[CustomerRecoProfileQdrantCollection]):
+    await customer_reco_profile_qdrant_collection.init_collection()
 
     return {
         "status": "done"

@@ -27,7 +27,7 @@ def build_cart_tools(
     @tool(args_schema=CartGetArgs)
     async def get_cart() -> str:
         """Show the current user's shopping cart: items, quantities, prices, total."""
-        cart = await cart_repo.get_by_user_id(user_id=user_id)
+        cart = await cart_repo.get_by_customer_id(user_id=user_id)
         return to_tool_json({"cart": cart_to_dict(cart)})
     
     @tool(args_schema=CartItemAddArgs)

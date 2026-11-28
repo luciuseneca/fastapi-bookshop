@@ -42,7 +42,7 @@ class WriteReview:
             book_id=review_data.book_id,
             user_id=user.id,
         )
-        review_is_exists = await self.review_repository.get_by_book_and_user_id(user_book_review_data)
+        review_is_exists = await self.review_repository.get_by_book_and_customer_id(user_book_review_data)
 
         if review_is_exists:
             raise BookReviewAlreadyExistsERR()

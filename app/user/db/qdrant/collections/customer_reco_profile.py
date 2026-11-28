@@ -1,5 +1,5 @@
 from qdrant_client import AsyncQdrantClient
-from app.user.db.qdrant.repositories.customer.reco_profile import USER_RECO_PROFILE_COLLECTION
+from app.user.db.qdrant.repositories.customer.reco_profile import CUSTOMER_RECO_PROFILE_COLLECTION
 from app.core.config.shared.qdrant.embedding import VECTOR_SIZE
 from app.shared.db.qdrant.collections.base import BaseQdrantCollection
 
@@ -10,7 +10,7 @@ class CustomerRecoProfileQdrantCollection(BaseQdrantCollection):
     ):
         super().__init__(
             qdrant_client=qdrant_client,
-            collection_name=USER_RECO_PROFILE_COLLECTION,
+            collection_name=CUSTOMER_RECO_PROFILE_COLLECTION,
         )
 
     @property

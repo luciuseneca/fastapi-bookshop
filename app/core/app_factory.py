@@ -16,10 +16,10 @@ from app.shared.db.elasticsearch.indexes.initializer import ElasticIndexInitiali
 from app.shared.db.qdrant.collections.intializer import QdrantCollectionInitializer
 from app.shared.service.infrastructure.dishka.base import get_container
 from app.shared.service.infrastructure.rabbitmq.connection import close_rabbitmq
-from app.user.api.routers.customer import user_router
+from app.user.api.routers.customer import customer_router
 from app.user.api.routers.token import jwt_router
 from app.user.api.routers.ouath import oauth_router
-from app.user.api.routers.pages import client_pages_router
+from app.user.api.routers.pages import customer_pages_router
 from app.product.api.routers import book_router
 from app.product.api.routers.review import book_review_router
 from app.product.api.routers.pages import product_pages_router
@@ -85,7 +85,7 @@ def setup_routers(app: FastAPI) -> None:
     app.include_router(health_router)
 
     app.include_router(
-        user_router,
+        customer_router,
         prefix=settings.api.prefix,
     )
 
@@ -138,7 +138,7 @@ def setup_routers(app: FastAPI) -> None:
     app.include_router(template_router)
     app.include_router(product_pages_router)
     app.include_router(order_pages_router)
-    app.include_router(client_pages_router)
+    app.include_router(customer_pages_router)
     app.include_router(support_pages_router)
 
 

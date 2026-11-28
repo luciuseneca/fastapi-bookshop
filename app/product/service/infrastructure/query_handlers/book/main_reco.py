@@ -693,7 +693,7 @@ class BookMainPopularReco:
 
 ECHELON_SIZE = 10
 PAGES_PER_ECHELON = 3
-SIMILAR_USERS_LIMIT = 50
+SIMILAR_CUSTOMERS_LIMIT = 50
 
 PERSONALIZED_QDRANT_OFFSET_LIMIT = 200
 
@@ -757,7 +757,7 @@ class BookPersonalizedReco:
                     personalized_offset=PERSONALIZED_QDRANT_OFFSET_LIMIT,
                 )
 
-        points = await self._books_qdrant.recommendations_for_user_profile(
+        points = await self._books_qdrant.recommendations_for_customer_profile(
             vector=vector,
             limit=limit * WIDE_CANDIDATE_MULTIPLIER,
             exclude_ids=excluded_ids or None,
@@ -834,9 +834,9 @@ class BookPersonalizedReco:
         seed: int,
         collaborative_offset: int,
     ) -> list[int]:
-        similar_users = await self._user_reco_profile_qdrant.find_similar_users(
+        similar_users = await self._user_reco_profile_qdrant.find_similar_customers(
             vector=vector,
-            limit=SIMILAR_USERS_LIMIT,
+            limit=SIMILAR_CUSTOMERS_LIMIT,
             exclude_id=user_id,
         )
 
@@ -872,7 +872,7 @@ class BookPersonalizedReco:
 
         top_categories = [cid for cid, _ in top_categories_slice]
 
-        points = await self._books_qdrant.recommendations_for_user_profile(
+        points = await self._books_qdrant.recommendations_for_customer_profile(
             vector=vector,
             limit=limit * WIDE_CANDIDATE_MULTIPLIER,
             exclude_ids=exclude_ids,
@@ -1206,7 +1206,7 @@ class BooksMainRecommendationsQH:
         self._exploration = exploration
         self._blender = blender
 
-    async def for_user(
+    async def for_customer(
         self,
         user_id: int,
         encoded_cursor: str | None = None,

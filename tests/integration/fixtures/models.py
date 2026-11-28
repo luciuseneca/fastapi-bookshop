@@ -103,7 +103,7 @@ async def book_db(
 
 # user
 @pytest_asyncio.fixture
-async def user_db(db_session):
+async def customer_db(db_session):
     user = UserModel(
         email=user_test_conf.email,
         username=user_test_conf.username,
@@ -121,7 +121,7 @@ async def user_db(db_session):
 
 
 @pytest_asyncio.fixture
-async def inactive_user_db(db_session):
+async def inactive_customer_db(db_session):
     user = UserModel(
         email=user_test_conf.email,
         username=user_test_conf.username,
@@ -139,7 +139,7 @@ async def inactive_user_db(db_session):
 
 
 @pytest_asyncio.fixture
-async def google_user_db(db_session):
+async def google_customer_db(db_session):
     user = UserModel(
         email=user_google_test_conf.email,
         username=user_google_test_conf.username,
@@ -157,7 +157,7 @@ async def google_user_db(db_session):
 
 
 @pytest_asyncio.fixture
-async def github_user_db(db_session):
+async def github_customer_db(db_session):
     user = UserModel(
         email=user_github_test_conf.email,
         username=user_github_test_conf.username,

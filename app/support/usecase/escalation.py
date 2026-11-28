@@ -1,6 +1,6 @@
 from typing import Optional
 from app.core.config.support.rabbitmq.routing_keys import LLM_QUEUE
-from app.core.config.support.redis.cache.customer_schat import USER_SCHAT_CACHE_TTL, user_chat_cache_key
+from app.core.config.support.redis.cache.customer_schat import SCHAT_CACHE_TTL, customer_chat_cache_key
 from app.core.config.support.redis.keys.rate_limit_schat import (
     RATE_LIMIT_MSG_SCHAT_MAX,
     RATE_LIMIT_MSG_SCHAT_TTL,
@@ -12,7 +12,7 @@ from app.core.config.support.redis.keys.rate_limit_schat import (
     schat_violations_key,
 )
 from app.core.config.support.redis.pubsub import schat_channel
-from app.core.config.support.redis.keys.schat_active_msg import USER_ACTIVE_MSG_SCHAT_TLL, user_active_msg_chat_key
+from app.core.config.support.redis.keys.schat_active_msg import CUSTOMER_ACTIVE_MSG_SCHAT_TLL, customer_active_msg_chat_key
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.redis import redis_cache
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
@@ -46,9 +46,9 @@ class ChatEscalationUC:
 
     async def _touch_chat_idle(self, user_id: int):
         await self.redis_keyspace.string.add(
-            user_active_msg_chat_key(user_id),
+            customer_active_msg_chat_key(user_id),
             str(user_id),
-            ex=USER_ACTIVE_MSG_SCHAT_TLL,
+            ex=CUSTOMER_ACTIVE_MSG_SCHAT_TLL,
         )
 
     async def _check_escalation(self, chat: ChatRead, user_text: str) -> bool:
@@ -81,7 +81,7 @@ class ChatEscalationUC:
             await self.redis_keyspace.key.remove(key)
             raise SChatCustomerMuted()
 
-    async def _check_user_antispam(self, user_id: int) -> None:
+    async def _check_customer_antispam(self, user_id: int) -> None:
         if await self.redis_keyspace.key.exists(schat_mute_key(user_id)):
             raise SChatCustomerMuted()
 
@@ -95,23 +95,23 @@ class ChatEscalationUC:
             await self._register_spam_violation(user_id)
             raise TooManySChatMessages()
     
-    @redis_cache(key_builder=user_chat_cache_key, ttl=USER_SCHAT_CACHE_TTL, response_model=ChatRead)
-    async def __user_chat(self, user_id: int) -> Optional[ChatRead]:
+    @redis_cache(key_builder=customer_chat_cache_key, ttl=SCHAT_CACHE_TTL, response_model=ChatRead)
+    async def __customer_chat(self, user_id: int) -> Optional[ChatRead]:
         chat = await is_exists(
-            self.chat_repository.get_by_user_id(user_id=user_id),
+            self.chat_repository.get_by_customer_id(user_id=user_id),
             ChatNotFound(),
         )
         return ChatRead.model_validate(chat)
     
-    async def handle_user_message(self, user_id: int, user_text: str) -> None:
-        await self._check_user_antispam(user_id=user_id)
+    async def handle_customer_message(self, user_id: int, user_text: str) -> None:
+        await self._check_customer_antispam(user_id=user_id)
 
-        chat = await self.__user_chat(user_id)
+        chat = await self.__customer_chat(user_id)
         await self._touch_chat_idle(user_id)
 
         message = ChatMessageModel(
             chat_id=chat.id,
-            sender=ChatMessageSender.USER,
+            sender=ChatMessageSender.CUSTOMER,
             content=user_text
         )
         await self.message_repository.save(message)
@@ -130,7 +130,7 @@ class ChatEscalationUC:
         })
 
         if escalated:
-            await self.redis_keyspace.key.remove(user_chat_cache_key(user_id))
+            await self.redis_keyspace.key.remove(customer_chat_cache_key(user_id))
 
             await self.redis_pubsub.publish(schat_channel(chat.id), {
                 WSMessageKeysEnum.TYPE: WSMessageTypeEnum.SYSTEM,

@@ -15,66 +15,66 @@ settings = get_settings()
 
 @pytest.mark.asyncio
 @patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
-async def test_user_register_success(
+async def test_customer_register_success(
     mock_send_email,
-    user_authentication_usecase,
-    user_register_reqt,
-    user_repository,
+    customer_authentication_usecase,
+    customer_register_reqt,
+    customer_repository,
     otp_auth_session,
     clean_redis,
 ):
-    otp_session_id = await user_authentication_usecase.register(
-        user_register_reqt
+    otp_session_id = await customer_authentication_usecase.register(
+        customer_register_reqt
     )
     assert otp_session_id is not None
 
-    user = await user_repository.get_by_email(
-        user_register_reqt.email
+    user = await customer_repository.get_by_email(
+        customer_register_reqt.email
     )
     assert user is not None
-    assert user.email == user_register_reqt.email
-    assert user.username == user_register_reqt.username
+    assert user.email == customer_register_reqt.email
+    assert user.username == customer_register_reqt.username
     assert user.is_active is False
-    assert user_check_password(user_register_reqt.password, user.password)
+    assert user_check_password(customer_register_reqt.password, user.password)
 
     mock_send_email.assert_called_once()
     args, _ = mock_send_email.call_args
     email, otp_code = args
-    assert email == user_register_reqt.email
+    assert email == customer_register_reqt.email
     assert otp_code.isdigit()
     assert len(otp_code) == settings.otp.length
 
     otp = await otp_auth_session.get_by_owner(
-        owner=user_register_reqt.email
+        owner=customer_register_reqt.email
     )
     assert otp is not None
-    assert otp.owner == user_register_reqt.email
+    assert otp.owner == customer_register_reqt.email
     assert otp.code == otp_code
     assert otp.session_id == otp_session_id
 
 
 @pytest.mark.asyncio
-async def test_user_register_user_already_exists(
-    user_authentication_usecase,
-    user_register_reqt,
-    user_db,
+async def test_customer_register_customer_already_exists(
+    customer_authentication_usecase,
+    customer_register_reqt,
+    customer_db,
 ):
     with pytest.raises(CustomerAlreadyExistsERR):
-        await user_authentication_usecase.register(
-            user_register_reqt
+        await customer_authentication_usecase.register(
+            customer_register_reqt
         )
 
 
 @pytest.mark.asyncio
-async def test_user_register_otp_not_expired(
-    user_authentication_usecase,
-    user_register_reqt,
+async def test_customer_register_otp_not_expired(
+    customer_authentication_usecase,
+    customer_register_reqt,
     otp_auth_session,
     clean_redis,
 ):
     await otp_auth_session.create(
         OtpDTO(
-            owner=user_register_reqt.email,
+            owner=customer_register_reqt.email,
             code=otp_test_conf.code,
             session_id=otp_generate_session_id(),
             ttl=otp_test_conf.ttl,
@@ -82,18 +82,18 @@ async def test_user_register_otp_not_expired(
     )
 
     with pytest.raises(OtpNotExpiredERR):
-        await user_authentication_usecase.register(
-            user_register_reqt
+        await customer_authentication_usecase.register(
+            customer_register_reqt
         )
 
 
 @pytest.mark.asyncio
 @patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
-async def test_user_register_update_credentials(
+async def test_customer_register_update_credentials(
     mock_send_email,
-    user_authentication_usecase,
-    user_repository,
-    inactive_user_db,
+    customer_authentication_usecase,
+    customer_repository,
+    inactive_customer_db,
     clean_redis,
 ):
     user_data = CustomerRegisterREQT(
@@ -102,15 +102,15 @@ async def test_user_register_update_credentials(
         password="Newpassword1243$",
     )
 
-    otp_session_id = await user_authentication_usecase.register(
+    otp_session_id = await customer_authentication_usecase.register(
         user_data
     )
     assert otp_session_id is not None
 
-    user = await user_repository.get_by_email(user_data.email)
+    user = await customer_repository.get_by_email(user_data.email)
     assert user is not None
 
     assert user_check_password(user_data.password, user.password)
     assert user.username == user_data.username
     assert user.is_active is False
-    assert user.id == inactive_user_db.id
+    assert user.id == inactive_customer_db.id

@@ -8,7 +8,7 @@ from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyR
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.service.infrastructure.redis.clients import RedisClient
 from app.user.db.postgres.models import (
-    USER_EVENT_WEIGHTS,
+    CUSTOMER_EVENT_WEIGHTS,
     CustomerEventENUM,
     CustomerEventModel,
 )
@@ -95,7 +95,7 @@ class BookPersonalRecoForCustomerUC:
             )
 
         try:
-            await self._update_user_reco_profile(event.user_id)
+            await self._update_customer_reco_profile(event.user_id)
         except Exception:
             logger.exception(
                 "Failed to schedule vector update",
@@ -178,7 +178,7 @@ class BookPersonalRecoForCustomerUC:
             - user_id: опциональный идентификатор пользователя для логирования.
 
             Поведение:
-            - Для всех типов берётся базовый вес из USER_EVENT_WEIGHTS, по умолчанию 0.5.
+            - Для всех типов берётся базовый вес из CUSTOMER_EVENT_WEIGHTS, по умолчанию 0.5.
             - Для события типа RATING пытается извлечь значение рейтинга из meta:
                 - если поле отсутствует или не может быть приведено к float — логирует предупреждение
                     и возвращает 0.0.
@@ -187,7 +187,7 @@ class BookPersonalRecoForCustomerUC:
             Возвращает вычисленное вещественное значение веса.
         """
 
-        weight = USER_EVENT_WEIGHTS.get(event_type, 0.5)
+        weight = CUSTOMER_EVENT_WEIGHTS.get(event_type, 0.5)
 
         if event_type == CustomerEventENUM.RATING:
             rating_value = meta.get("rating")
@@ -214,7 +214,7 @@ class BookPersonalRecoForCustomerUC:
             weight = (rating_value - 3.0) * 0.75
         return weight
 
-    async def _update_user_reco_profile(self, user_id: int) -> None:
+    async def _update_customer_reco_profile(self, user_id: int) -> None:
         """
             Обновляет счётчик версии рекомендаций пользователя и ставит флаг ожидания.
 
@@ -241,7 +241,7 @@ class BookPersonalRecoForCustomerUC:
         if is_new:
             logger.info("Starting user recommendation profile update...")
 
-            await self._schedule_publisher.update_user_reco_profile(
+            await self._schedule_publisher.update_customer_reco_profile(
                 user_id=user_id
             )
         else:

@@ -6,16 +6,16 @@ from app.shared.service.infrastructure.rabbitmq.producer import publish_rmq
 
 logger = logging.getLogger(__name__)
 
-USER_EVENTS_EXCHANGE_NAME = "user_events"
+CUSTOMER_EVENTS_EXCHANGE_NAME = "user_events"
 
-async def publish_user_personal_books_reco_rmq(
+async def publish_customer_personal_books_reco_rmq(
     *,
     routing_key: str,
     event: BaseModel,
     correlation_id: str | None = None,
 ) -> None:
     await publish_rmq(
-        exchange_name=USER_EVENTS_EXCHANGE_NAME,
+        exchange_name=CUSTOMER_EVENTS_EXCHANGE_NAME,
         exchange_type=aio_pika.ExchangeType.TOPIC,
 
         routing_key=routing_key,
@@ -29,7 +29,7 @@ async def publish_user_personal_books_reco_rmq(
     )
 
 
-async def publish_user_personal_books_reco_rmq_safe(
+async def publish_customer_personal_books_reco_rmq_safe(
     *,
     routing_key: str,
     event: BaseModel,
@@ -42,7 +42,7 @@ async def publish_user_personal_books_reco_rmq_safe(
     """
 
     try:
-        await publish_user_personal_books_reco_rmq(
+        await publish_customer_personal_books_reco_rmq(
             routing_key=routing_key,
             event=event,
             correlation_id=correlation_id,
