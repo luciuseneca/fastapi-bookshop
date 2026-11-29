@@ -26,13 +26,19 @@ from app.product.api.requests.filter_by_category import (
 )
 from app.product.api.requests.filter_by_similar import BooksFilterSimilarREQT
 from app.product.api.responses.book.main_reco import BooksMainRecoRESP
-from app.product.api.responses.book.preview import BooksPreviewPaginationRESP
+from app.product.api.responses.book.preview import (
+    BooksContentSimilarRESP,
+    BooksPreviewPaginationRESP,
+)
 from app.product.api.responses.book.detail import BookDetailRESP
 from app.product.service.infrastructure.query_handlers.book.detail import BookDetailQH
 from app.product.service.infrastructure.query_handlers import CategoryBooksSearchQH
 from app.product.service.infrastructure.query_handlers.book.filter import BookFilterQH
 from app.product.service.infrastructure.query_handlers.book.main_reco import BooksMainRecommendationsQH
-from app.product.service.infrastructure.query_handlers.book.similar import BookSimilarQH
+from app.product.service.infrastructure.query_handlers.book.similar import (
+    BookContentSimilarQH,
+    BookSimilarQH,
+)
 from app.product.service.infrastructure.taskiq.tasks.book.qdrant_index import qdrant_index_books_task
 from app.product.service.infrastructure.taskiq.tasks.book.update_popular_books import update_books_popularity
 from app.shared.api.requests.cursor_pagintaion import (
@@ -147,6 +153,24 @@ async def similar_books_by_category_and_author_router(
         similar=similar,
         random_pagination=random_pagination,
     )
+
+
+@book_router.get(
+    "/{book_slug}/similar/content",
+    summary="Похожие книги по содержанию",
+    response_model=BooksContentSimilarRESP,
+    responses={
+        404: {"description": "Книга не найдена"},
+        503: {"description": "Подборка временно недоступна"},
+    },
+)
+@inject
+async def similar_books_by_content_router(
+    book_slug: str,
+    books_similar: FromDishka[BookContentSimilarQH],
+) -> BooksContentSimilarRESP:
+    return await books_similar.by_content(book_slug)
+
 
 # -------
 # books of category

@@ -20,6 +20,37 @@ class BooksQdrantREPO(BaseQdrantREPO):
             collection_name=BOOKS_COLLECTION,
         )
 
+    async def similar_ids_by_content(
+        self,
+        book_id: int,
+        author_id: int,
+        limit: int,
+    ) -> list[int]:
+        source = await self.get(
+            point_ids=[book_id],
+            with_payload=False,
+            with_vectors=True,
+        )
+        if not source or not source[0].vector:
+            return []
+
+        points = await self.get_similar(
+            query=source[0].vector,
+            limit=limit,
+            query_filter=Filter(
+                must=[
+                    FieldCondition(key="is_available", match=MatchValue(value=True)),
+                ],
+                must_not=[
+                    HasIdCondition(has_id=[book_id]),
+                    FieldCondition(key="author_id", match=MatchValue(value=author_id)),
+                ],
+            ),
+            with_payload=False,
+            score_threshold=0.50,
+        )
+        return [point.id for point in points if isinstance(point.id, int)]
+
     async def recommendations_for_customer_profile(
         self,
         vector: list[float],

@@ -42,6 +42,11 @@
         <nav class="pagination" id="reviews-pagination" aria-label="Страницы отзывов"></nav>
     </section>
 
+    <section id="similar-content-section" aria-labelledby="similar-content-title" hidden>
+        <h2 class="section-title" id="similar-content-title">Похоже на эту книгу</h2>
+        <div class="book-grid" id="similar-content-grid"></div>
+    </section>
+
     <section id="similar-section" hidden>
         <h2 class="section-title">📖 Похожие книги</h2>
         <div class="book-grid" id="similar-grid"></div>
@@ -175,6 +180,19 @@
             toast(e.message, "error");
         }
     });
+
+    async function loadContentSimilar() {
+        try {
+            const { books } = await apiFetch(`/books/${encodeURIComponent(slug)}/similar/content`);
+            if (!books.length) return;
+
+            document.getElementById("similar-content-grid").innerHTML = books.map(bookCard).join("");
+            document.getElementById("similar-content-section").hidden = false;
+        } catch {
+            // Подборка появится только после успешной загрузки.
+        }
+    }
+    loadContentSimilar();
 
     /* ---------- похожие: random cursor (md5 + seed) ---------- */
     const similarGrid = document.getElementById("similar-grid");

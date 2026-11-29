@@ -40,6 +40,7 @@ from app.product.service.infrastructure.query_handlers.book.main_reco import (
     BookPersonalizedReco,
     BooksMainRecommendationsQH,
 )
+from app.product.service.infrastructure.query_handlers.book.similar import BookContentSimilarQH
 from app.product.service.infrastructure.query_handlers.review.filter import BookReviewFilterQH
 from app.product.service.usecase.book.personal_reco import BookPersonalRecoForCustomerUC
 from app.product.service.usecase.review.write import WriteReview
@@ -176,6 +177,17 @@ class BookProvider(Provider):
     ) -> BookSimilarQH:
         return BookSimilarQH(book_repository=book_repository)
     
+    @provide
+    def book_content_similar_qh(
+        self,
+        book_repository: BookSQLAlchemyREPO,
+        books_qdrant_repo: BooksQdrantREPO,
+    ) -> BookContentSimilarQH:
+        return BookContentSimilarQH(
+            book_repository=book_repository,
+            books_qdrant_repo=books_qdrant_repo,
+        )
+
     @provide
     def book_generator_personal_reco_uc(
         self,

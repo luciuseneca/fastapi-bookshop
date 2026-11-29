@@ -1,4 +1,7 @@
 from typing import List
+
+from pydantic import BaseModel
+
 from app.product.api.responses.author.detail import AuthorDetailRESP
 from app.product.api.responses.book.base import BookBaseRESP
 from app.product.db.postgres.models.book import BookModel
@@ -21,3 +24,7 @@ class BooksPreviewRESP(BookBaseRESP):
 
 class BooksPreviewPaginationRESP(CursorPaginationRESP):
     books: List[BooksPreviewRESP]
+
+
+class BooksContentSimilarRESP(BaseModel):
+    books: list[BooksPreviewRESP]
