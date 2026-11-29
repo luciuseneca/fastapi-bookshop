@@ -58,6 +58,7 @@ class CustomerAuthorizationUC:
             raise CustomerNotFoundERR()
 
         customer_make_active(user)
+        user.interests_onboarding_pending = True
 
         await self.user_repository.save(user)
         await self._transaction.commit()

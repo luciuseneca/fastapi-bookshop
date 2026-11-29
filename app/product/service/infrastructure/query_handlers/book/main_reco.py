@@ -4,16 +4,21 @@ import logging
 import math
 import random
 import uuid
-from collections import deque
-from dataclasses import asdict, dataclass
+from collections import defaultdict, deque
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
+from itertools import zip_longest
 from app.shared.service.infrastructure.redis.clients import RedisClient
 from qdrant_client.models import ScoredPoint
 from sqlalchemy import (
     Row,
     and_,
+    func,
     or_,
     select,
+)
+from app.user.db.postgres.repositories.sqlalchemy.customer_interests import (
+    CustomerInterestsSQLAlchemyREPO,
 )
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
 from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
@@ -52,6 +57,7 @@ NEW_SESSION_RATE_WINDOW = 60  # секунд
 IMPRESSIONS_TTL = 3 * 86400
 MAX_IMPRESSIONS = 300
 IMPRESSION_PENALTY = 0.25
+INTEREST_CATEGORY_BOOST = 0.15
 
 # Запас кандидатов сверх limit — на дедупликацию, exclude и диверсификацию.
 CANDIDATE_MULTIPLIER = 3
@@ -519,8 +525,11 @@ class BookMainNewReco:
             BookModel.category_id,
         ).where(BookModel.is_available.is_(True))
 
-        if profile.top_categories:
-            stmt = stmt.where(BookModel.category_id.in_(profile.top_categories))
+        interests = set(profile.selected_category_ids)
+        if interests and not profile.vector:
+            stmt = stmt.where(BookModel.category_id.in_(interests))
+        elif profile.top_categories:
+            stmt = stmt.where(BookModel.category_id.in_(interests.union(profile.top_categories)))
 
         if cursor.new_last_id is not None:
             stmt = stmt.where(BookModel.id < cursor.new_last_id)
@@ -541,6 +550,7 @@ class BookMainNewReco:
         sample_weights = [
             (1.0 / (rank + 1))
             * (IMPRESSION_PENALTY if row.id in impressed_ids else 1.0)
+            * (1 + INTEREST_CATEGORY_BOOST if row.category_id in interests else 1)
             for rank, row in enumerate(candidates)
         ]
         sampled = _weighted_sample(
@@ -754,6 +764,7 @@ class BookPersonalizedReco:
                     cursor=cursor,
                     excluded_ids=excluded_ids,
                     impressed_ids=impressed_ids,
+                    selected_category_ids=profile.selected_category_ids,
                     personalized_offset=PERSONALIZED_QDRANT_OFFSET_LIMIT,
                 )
 
@@ -771,6 +782,7 @@ class BookPersonalizedReco:
                 cursor=cursor,
                 excluded_ids=excluded_ids,
                 impressed_ids=impressed_ids,
+                selected_category_ids=profile.selected_category_ids,
                 personalized_offset=cursor.personalized_offset,
             )
 
@@ -800,6 +812,7 @@ class BookPersonalizedReco:
         cursor: BookMainRecoCursorDTO,
         excluded_ids: list[int],
         impressed_ids: set[int],
+        selected_category_ids: list[int],
         personalized_offset: int,
     ) -> tuple[list[int], BookPersonalizedRecoStatusDTO]:
         """
@@ -814,6 +827,7 @@ class BookPersonalizedReco:
             limit=limit,
             exclude_ids=excluded_ids,
             impressed_ids=impressed_ids,
+            selected_category_ids=selected_category_ids,
             seed=cursor.seed ^ cursor.page,
             collaborative_offset=cursor.collaborative_offset,
         )
@@ -831,6 +845,7 @@ class BookPersonalizedReco:
         limit: int,
         exclude_ids: list[int],
         impressed_ids: set[int],
+        selected_category_ids: list[int],
         seed: int,
         collaborative_offset: int,
     ) -> list[int]:
@@ -870,7 +885,9 @@ class BookPersonalizedReco:
         if not top_categories_slice:
             top_categories_slice = ranked_categories[:ECHELON_SIZE]
 
-        top_categories = [cid for cid, _ in top_categories_slice]
+        top_categories = list(dict.fromkeys(
+            [cid for cid, _ in top_categories_slice] + selected_category_ids
+        ))
 
         points = await self._books_qdrant.recommendations_for_customer_profile(
             vector=vector,
@@ -879,9 +896,11 @@ class BookPersonalizedReco:
             category_ids=top_categories,
         )
 
+        interests = set(selected_category_ids)
         weights = [
             max(p.score, 0.0)
             * (IMPRESSION_PENALTY if int(p.id) in impressed_ids else 1.0)
+            * (1 + INTEREST_CATEGORY_BOOST if (p.payload or {}).get("category_id") in interests else 1)
             for p in points
         ]
         sampled = _weighted_sample(
@@ -916,6 +935,7 @@ class BookPersonalizedReco:
     ) -> list[ScoredPoint]:
         top_cats = set(profile.top_categories[:3])
         top_authors = set(profile.top_authors[:3])
+        interests = set(profile.selected_category_ids)
 
         reranked = []
         for point in points:
@@ -925,6 +945,8 @@ class BookPersonalizedReco:
                 multiplier += category_boost
             if payload.get("author_id") in top_authors:
                 multiplier += author_boost
+            if payload.get("category_id") in interests:
+                multiplier += INTEREST_CATEGORY_BOOST
 
             reranked.append(
                 point.model_copy(update={"score": point.score * multiplier})
@@ -1022,6 +1044,11 @@ class BookPersonalizedReco:
             с байесовским рейтингом, новизной и капами на категорию/автора.
         """
 
+        if profile.selected_category_ids:
+            return await self._cold_start_by_interests(
+                limit, cursor, excluded_ids, profile.selected_category_ids, impressed_ids
+            )
+
         if profile.top_categories:
             return await self._cold_start_by_categories(
                 limit=limit,
@@ -1047,6 +1074,65 @@ class BookPersonalizedReco:
             limit=limit,
             seed=cursor.seed ^ cursor.page,
         )
+
+    async def _cold_start_by_interests(
+        self,
+        limit: int,
+        cursor: BookMainRecoCursorDTO,
+        excluded_ids: list[int],
+        category_ids: list[int],
+        impressed_ids: set[int],
+    ) -> list[int]:
+        category_rank = func.row_number().over(
+            partition_by=BookModel.category_id,
+            order_by=(
+                BookModel.rating.desc().nulls_last(),
+                BookModel.total_sales.desc().nulls_last(),
+                BookModel.random_key.asc(),
+                BookModel.id.asc(),
+            ),
+        ).label("category_rank")
+        ranked = select(BookModel.id, BookModel.category_id, category_rank).where(
+            BookModel.is_available.is_(True),
+            BookModel.category_id.in_(category_ids),
+        )
+        if excluded_ids:
+            ranked = ranked.where(BookModel.id.not_in(excluded_ids))
+        candidates = ranked.subquery()
+        stmt = (
+            select(candidates.c.id, candidates.c.category_id, candidates.c.category_rank)
+            .where(candidates.c.category_rank <= limit * CANDIDATE_MULTIPLIER)
+            .order_by(candidates.c.category_id, candidates.c.category_rank)
+        )
+
+        by_category = defaultdict(list)
+        async with self._db_helper.session_factory() as session:
+            for row in await session.execute(stmt):
+                by_category[row.category_id].append(row)
+
+        seed = cursor.seed ^ cursor.page
+        category_order = list(by_category)
+        random.Random(seed).shuffle(category_order)
+        picks = []
+        for category_id in category_order:
+            rows = by_category[category_id]
+            weights = [
+                (1.0 / row.category_rank)
+                * (IMPRESSION_PENALTY if row.id in impressed_ids else 1.0)
+                for row in rows
+            ]
+            picks.append(_weighted_sample(
+                items=rows,
+                weights=weights,
+                limit=limit,
+                seed=seed ^ category_id,
+                key_fn=lambda row: row.id,
+            ))
+
+        interleaved = [
+            row.id for group in zip_longest(*picks) for row in group if row is not None
+        ]
+        return interleaved[:limit]
 
     async def _cold_start_by_categories(
         self,
@@ -1189,6 +1275,7 @@ class BooksMainRecommendationsQH:
     def __init__(
         self,
         user_reco_profile: CustomerPersonalBooksRecoProfile,
+        customer_interests: CustomerInterestsSQLAlchemyREPO,
         book_repository: BookSQLAlchemyREPO,
         book_reco_session: BookMainRecoSeenSession,
         personalized: BookPersonalizedReco,
@@ -1198,6 +1285,7 @@ class BooksMainRecommendationsQH:
         blender: BookMainRecoBlender,
     ):
         self._user_reco_profile = user_reco_profile
+        self._customer_interests = customer_interests
         self._book_repo = book_repository
         self._book_reco_session = book_reco_session
         self._personalized  = personalized
@@ -1232,6 +1320,10 @@ class BooksMainRecommendationsQH:
 
         user_reco_profile = await self._user_reco_profile.get(
             user_id=user_id
+        )
+        _, selected_category_ids = await self._customer_interests.get(user_id)
+        user_reco_profile = replace(
+            user_reco_profile, selected_category_ids=selected_category_ids
         )
 
         impressed_ids = await self._book_reco_session.get_impressions(user_id)

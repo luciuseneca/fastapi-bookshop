@@ -8,6 +8,9 @@ from qdrant_client import AsyncQdrantClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
+from app.user.db.postgres.repositories.sqlalchemy.customer_interests import (
+    CustomerInterestsSQLAlchemyREPO,
+)
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
 from app.user.services.infrastructure.taskiq.schedules.customer.base import CustomerTaskiqSchedulesPublisher
 from app.user.services.infrastructure.customer.reco_profile import (
@@ -119,6 +122,7 @@ class BookProvider(Provider):
     def blender_feed_uc(
         self,
         user_reco_profile: CustomerPersonalBooksRecoProfile,
+        customer_interests: CustomerInterestsSQLAlchemyREPO,
         personalized_source: BookPersonalizedReco,
         popular_source: BookMainPopularReco,
         new_books_source: BookMainNewReco,
@@ -129,6 +133,7 @@ class BookProvider(Provider):
     ) -> BooksMainRecommendationsQH:
         return BooksMainRecommendationsQH(
             user_reco_profile=user_reco_profile,
+            customer_interests=customer_interests,
             personalized=personalized_source,
             popular=popular_source,
             new=new_books_source,

@@ -17,3 +17,5 @@ class CustomerRecoProfileDTO:
     purchased_books: list[int] = field(default_factory=list)
 
     vector: list[float] | None = None
+
+    selected_category_ids: list[int] = field(default_factory=list)

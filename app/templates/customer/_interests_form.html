@@ -1,0 +1,22 @@
+<section class="card interests-panel" id="reader-interests"
+         data-onboarding="{{ 'true' if interests_onboarding else 'false' }}"
+         aria-label="Читательские интересы" hidden>
+    {% if interests_onboarding %}
+        <h2>Выберите 2–3 интереса</h2>
+        <p>Подберём книги по выбранным разделам. Интересы можно изменить позже.</p>
+    {% endif %}
+    <form>
+        <fieldset class="interests-fields" aria-describedby="interests-count">
+            <legend class="form-label">Разделы каталога</legend>
+            <div class="interests-options"></div>
+            <p class="interests-count" id="interests-count" aria-live="polite"></p>
+        </fieldset>
+        <p class="form-error" role="alert"></p>
+        <div class="interests-actions">
+            <button class="btn" type="submit" disabled>Сохранить</button>
+            <button class="btn btn-ghost" type="button" data-interests-secondary>
+                {{ "Пропустить" if interests_onboarding else "Очистить выбор" }}
+            </button>
+        </div>
+    </form>
+</section>

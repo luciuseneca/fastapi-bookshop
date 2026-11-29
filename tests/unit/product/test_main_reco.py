@@ -1,8 +1,10 @@
 import base64
 import json
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import pytest
+from qdrant_client.models import ScoredPoint
 
 from app.product.dto.book.main_reco import (
     BookBlenderSlotsDTO,
@@ -15,11 +17,13 @@ from app.product.service.infrastructure.query_handlers.book.main_reco import (
     SLOT_COUNTS,
     BookColdCandidatesProvider,
     BookMainRecoBlender,
+    BookPersonalizedReco,
     ColdCandidateDTO,
     FeedSlot,
     _diversified_pick,
     _weighted_sample,
 )
+from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
 
 FAKE_SECRET = "test-secret-key"
 
@@ -28,6 +32,28 @@ def _settings_mock():
     settings = Mock()
     settings.app.secret_key = FAKE_SECRET
     return settings
+
+
+def test_vector_recommendations_boost_current_explicit_interests():
+    profile = CustomerRecoProfileDTO(
+        user_id=1, top_categories=[3], top_authors=[], category_scores={},
+        author_scores={}, recent_searches=[], interacted_books=[1], vector=[1.0],
+    )
+    points = [
+        ScoredPoint(id=1, version=0, score=0.79, payload={"category_id": 1}),
+        ScoredPoint(id=2, version=0, score=0.79, payload={"category_id": 2}),
+        ScoredPoint(id=3, version=0, score=0.77, payload={"category_id": 3}),
+    ]
+
+    def rerank(interests):
+        return BookPersonalizedReco._rerank(
+            points, replace(profile, selected_category_ids=interests),
+        )
+
+    assert [point.id for point in rerank([])] == [3, 1, 2]
+    assert [point.id for point in rerank([1, 4])] == [1, 3, 2]
+    assert [point.id for point in rerank([2, 4])] == [2, 3, 1]
+    assert rerank([1, 4])[0].score == pytest.approx(0.79 * 1.15)
 
 
 @pytest.fixture(autouse=True)

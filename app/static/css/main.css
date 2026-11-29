@@ -118,6 +118,36 @@ img { max-width: 100%; display: block; }
     background: var(--primary-soft);
 }
 
+#nav-auth {
+    display: flex;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+
+/* ---------- reader interests ---------- */
+.interests-panel h2 { font-size: 1.25rem; font-weight: 700; }
+.interests-panel h2 + p, .interests-settings > p { color: var(--muted); }
+.interests-settings .interests-panel { margin-top: 1.25rem; }
+.interests-settings > .form-error { color: #b91c1c; }
+.interests-fields { border: 0; min-inline-size: 0; margin-top: .9rem; }
+.interests-options, .interests-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.interests-actions { margin-top: .85rem; }
+.interests-actions [hidden], .interests-retry[hidden] { display: none; }
+.interests-option {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: .4rem .65rem;
+    font-size: .9rem;
+    cursor: pointer;
+}
+.interests-option:has(:checked) { background: var(--primary-soft); border-color: var(--primary); }
+.interests-option:has(:disabled) { color: var(--muted); cursor: default; }
+.interests-option input { accent-color: var(--primary); }
+.interests-count { color: var(--muted); font-size: .85rem; margin-top: .65rem; }
+
 /* ---------- hero ---------- */
 .hero {
     background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #a855f7 100%);

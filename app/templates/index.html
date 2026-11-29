@@ -10,6 +10,10 @@
         <a href="/books" class="btn">Перейти в каталог →</a>
     </section>
 
+    {% with interests_onboarding = true %}
+        {% include "customer/_interests_form.html" %}
+    {% endwith %}
+
     <section id="reco-section" hidden>
         <h2 class="section-title">✨ Рекомендации для вас</h2>
         <div class="book-grid" id="reco-grid"></div>
@@ -25,6 +29,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', path='/js/interests.js') }}"></script>
 <script>
 (async () => {
     /* Популярное: cursor-пагинация по encoded_cursor */
@@ -52,24 +57,35 @@
     /* Персональные рекомендации — только для авторизованных */
     if (!getToken() && !(await refreshAccessToken())) return;
 
-    const recoSection = document.getElementById("reco-section");
-    const recoGrid = document.getElementById("reco-grid");
+    function startRecommendations() {
+        const recoSection = document.getElementById("reco-section");
+        const recoGrid = document.getElementById("reco-grid");
+        const recoPager = createCursorPager({
+            sentinel: document.getElementById("reco-more"),
+            async fetchPage(cursor) {
+                const qs = cursor ? `?encoded_cursor=${encodeURIComponent(cursor)}` : "";
+                const data = await apiFetch(`/books/main/recommendations${qs}`);
+                return { items: data.books, next: data.next_cursor, hasNext: Boolean(data.next_cursor) };
+            },
+            render(items, isFirst) {
+                if (isFirst) recoGrid.innerHTML = "";
+                if (items.length) recoSection.hidden = false;
+                recoGrid.insertAdjacentHTML("beforeend", items.map(bookCard).join(""));
+            },
+        });
+        recoPager.loadNext();
+    }
 
-    const recoPager = createCursorPager({
-        sentinel: document.getElementById("reco-more"),
-        async fetchPage(cursor) {
-            const qs = cursor ? `?encoded_cursor=${encodeURIComponent(cursor)}` : "";
-            const data = await apiFetch(`/books/main/recommendations${qs}`);
-            return { items: data.books, next: data.next_cursor, hasNext: Boolean(data.next_cursor) };
-        },
-        render(items, isFirst) {
-            if (isFirst) recoGrid.innerHTML = "";
-            if (items.length) recoSection.hidden = false;
-            recoGrid.insertAdjacentHTML("beforeend", items.map(bookCard).join(""));
-        },
-    });
-
-    try { await recoPager.loadNext(); } catch { /* рекомендации не критичны */ }
+    const interests = await apiFetch("/users/me/interests").catch(() => null);
+    if (interests?.onboarding_pending) {
+        const panel = document.getElementById("reader-interests");
+        showReaderInterests(panel, interests, () => {
+            panel.hidden = true;
+            startRecommendations();
+        });
+    } else {
+        startRecommendations();
+    }
 })();
 </script>
 {% endblock %}

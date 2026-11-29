@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Мои интересы{% endblock %}
+
+{% block content %}
+<div class="container interests-settings">
+    <h1 class="page-title">Мои интересы</h1>
+    <p>Выберите 2–3 раздела, чтобы видеть больше книг по этим темам на главной.</p>
+    <p class="form-error" id="interests-load-error" role="alert"></p>
+    <button class="btn btn-ghost interests-retry" id="interests-retry" type="button" hidden>Повторить</button>
+    {% with interests_onboarding = false %}
+        {% include "customer/_interests_form.html" %}
+    {% endwith %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', path='/js/interests.js') }}"></script>
+<script>
+(async () => {
+    if (!await requireAuth()) return;
+
+    const error = document.getElementById("interests-load-error");
+    const retry = document.getElementById("interests-retry");
+    async function loadInterests() {
+        error.textContent = "";
+        retry.hidden = true;
+        try {
+            const data = await apiFetch("/users/me/interests");
+            showReaderInterests(document.getElementById("reader-interests"), data, () => {
+                location.assign("/");
+            });
+        } catch {
+            error.textContent = "Не удалось загрузить интересы.";
+            retry.hidden = false;
+        }
+    }
+
+    retry.addEventListener("click", loadInterests);
+    await loadInterests();
+})();
+</script>
+{% endblock %}

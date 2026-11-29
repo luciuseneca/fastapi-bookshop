@@ -5,7 +5,7 @@ from sqlalchemy.orm import (
     Mapped, mapped_column,
     relationship
 )
-from sqlalchemy import String, Boolean
+from sqlalchemy import String, Boolean, false
 from app.product.db.postgres.models.book import BookModel
 from app.product.db.postgres.models.review import ReviewModel
 from app.support.models import pg_enum
@@ -30,6 +30,11 @@ class UserModel(Base, IDMixin, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         default=True,
+    )
+    interests_onboarding_pending: Mapped[bool] = mapped_column(
+        Boolean,
+        server_default=false(),
+        nullable=False,
     )
     oauth_provider: Mapped[OAuthProviderENUM | None] = mapped_column(
         pg_enum(OAuthProviderENUM, name="oauth_provider_enum"),
@@ -102,6 +107,20 @@ from sqlalchemy import (
     ForeignKey, Index, Float
 )
 from sqlalchemy.orm import Mapped, mapped_column
+
+
+class CustomerInterestModel(Base):
+    __tablename__ = "customer_interests"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    category_id: Mapped[int] = mapped_column(
+        ForeignKey("book_categories.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
 
 
 class CustomerEventENUM(str, PyEnum):

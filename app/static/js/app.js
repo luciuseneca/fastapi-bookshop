@@ -108,7 +108,7 @@ class ApiError extends Error {
 }
 
 /**
- * fetch к API: JSON, Bearer-токен, авто-refresh при 401 (один retry).
+ * fetch к API: JSON, Bearer-токен, один повтор при ошибке access-токена.
  */
 async function apiFetch(path, options = {}, _retry = true) {
     const opts = { credentials: "include", ...options };
@@ -131,14 +131,13 @@ async function apiFetch(path, options = {}, _retry = true) {
 
     const res = await fetch(`${API}${path}`, opts);
 
-    if (res.status === 401 && _retry) {
-        const newToken = await refreshAccessToken();
-        if (newToken) return apiFetch(path, options, false);
-    }
-
     if (!res.ok) {
         let detail = res.statusText;
         try { detail = (await res.json()).detail ?? detail; } catch { /* ignore */ }
+        if (_retry && (res.status === 401 || (res.status === 403 && detail === "token is invalid"))) {
+            const newToken = await refreshAccessToken();
+            if (newToken) return apiFetch(path, options, false);
+        }
         throw new ApiError(res.status, detail);
     }
 
@@ -498,7 +497,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     const authSlot = document.getElementById("nav-auth");
     if (authSlot) {
         if (token) {
-            authSlot.innerHTML = '<button class="btn btn-ghost btn-sm" id="nav-logout">Выйти</button>';
+            authSlot.innerHTML = IS_MANAGER_SCOPE ? "" :
+                '<a class="btn btn-outline btn-sm" href="/interests">Мои интересы</a>';
+            authSlot.insertAdjacentHTML("beforeend",
+                '<button class="btn btn-ghost btn-sm" id="nav-logout">Выйти</button>');
             document.getElementById("nav-logout").addEventListener("click", () => logout());
         } else {
             authSlot.innerHTML = '<a class="btn btn-sm" href="/auth">Войти</a>';

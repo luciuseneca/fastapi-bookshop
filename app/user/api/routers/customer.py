@@ -6,15 +6,18 @@ from fastapi import (
     status,
 )
 from app.user.api.cookies import clear_auth_cookies, set_auth_cookies
-from app.user.api.dependencies import csrf_protect, get_jwt_refresh_cookie
-from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT
+from app.user.api.dependencies import auth_customer, csrf_protect, get_jwt_refresh_cookie
+from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT, CustomerAuthorizedREQT
+from app.user.api.requests.customer.interests import CustomerInterestsREQT
 from app.user.api.requests.customer.login import CustomerLoginREQT
 from app.user.api.responses.jwt.access import JwtAccessTokenRESP
 from app.user.api.requests.customer.register import CustomerRegisterREQT
 from dishka.integrations.fastapi import inject
 from app.user.db.qdrant.collections.customer_reco_profile import CustomerRecoProfileQdrantCollection
+from app.user.dto.customer.interests import CustomerInterestsDTO
 from app.user.services.usecase.customer.authentication import CustomerAuthenticationUC
 from app.user.services.usecase.customer.authorization import CustomerAuthorizationUC
+from app.user.services.usecase.customer.interests import CustomerInterestsUC
 from app.user.services.usecase.customer.logout import CustomerLogoutUC
 from app.user.api.responses.customer.succes_otp_send import succes_otp_sending_to_email_resp
 from app.core.config.user.customer.router_urls import (
@@ -31,6 +34,43 @@ customer_router = APIRouter(
     prefix=USER_BASE_URL_CONF,
     tags=["👨‍💻 Пользователи"],
 )
+
+
+@customer_router.get("/me/interests", summary="Получить читательские интересы")
+@inject
+async def get_customer_interests(
+    interests: FromDishka[CustomerInterestsUC],
+    customer: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> CustomerInterestsDTO:
+    return await interests.get(customer.sub)
+
+
+@customer_router.put(
+    "/me/interests",
+    summary="Сохранить читательские интересы",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@inject
+async def update_customer_interests(
+    request: CustomerInterestsREQT,
+    interests: FromDishka[CustomerInterestsUC],
+    customer: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> None:
+    await interests.replace(customer.sub, request.category_ids)
+
+
+@customer_router.post(
+    "/me/interests/skip",
+    summary="Пропустить первый выбор интересов",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@inject
+async def skip_customer_interests(
+    interests: FromDishka[CustomerInterestsUC],
+    customer: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> None:
+    await interests.skip(customer.sub)
+
 
 @customer_router.post(
     CUSTOMER_REGISTER_URL_CONF,

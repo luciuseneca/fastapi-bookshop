@@ -6,6 +6,9 @@ from dishka import (
 from qdrant_client import AsyncQdrantClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
+from app.user.db.postgres.repositories.sqlalchemy.customer_interests import (
+    CustomerInterestsSQLAlchemyREPO,
+)
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
 from app.user.db.qdrant.collections.customer_reco_profile import CustomerRecoProfileQdrantCollection
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
@@ -20,6 +23,7 @@ from app.user.services.infrastructure.customer.reco_profile import (
 )
 from app.user.services.usecase.jwt.refresh_update import JwtRefreshTokenUpdateUC
 from app.user.services.usecase.customer import CustomerAuthenticationUC, CustomerAuthorizationUC
+from app.user.services.usecase.customer.interests import CustomerInterestsUC
 from app.user.services.usecase.ouath.google_authorization import CustomerGoogleAuthorizationUC
 from app.user.services.usecase.customer.logout import CustomerLogoutUC
 from app.core.config.base import Settings
@@ -34,6 +38,9 @@ from app.shared.service.infrastructure.redis.clients import RedisClient
 
 class ClientProvider(Provider):
     scope = Scope.REQUEST
+
+    interests_repository = provide(CustomerInterestsSQLAlchemyREPO)
+    interests_use_case = provide(CustomerInterestsUC)
 
     # ----
     #REPO

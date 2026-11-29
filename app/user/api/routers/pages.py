@@ -12,3 +12,11 @@ async def auth_page(request: Request):
         request=request,
         name="customer/auth.html",
     )
+
+
+@customer_pages_router.get("/interests", response_class=HTMLResponse)
+async def customer_interests_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="customer/interests.html",
+    )

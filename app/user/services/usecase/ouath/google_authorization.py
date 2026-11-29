@@ -51,6 +51,7 @@ class CustomerGoogleAuthorizationUC:
                 username=user_data.username,
                 oauth_provider=OAuthProviderENUM.GOOGLE,
                 oauth_id=user_data.oauth_id,
+                interests_onboarding_pending=True,
             )
             # save() использует session.merge() и возвращает сохранённый ORM-объект.
             # Именно у него после flush заполнен id; исходный transient-объект
