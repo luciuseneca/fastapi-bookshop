@@ -148,6 +148,34 @@ img { max-width: 100%; display: block; }
 .interests-option input { accent-color: var(--primary); }
 .interests-count { color: var(--muted); font-size: .85rem; margin-top: .65rem; }
 
+/* ---------- recommendation feedback ---------- */
+.book-card[hidden], .hidden-recommendations [hidden] { display: none; }
+.book-reco-reason, .reco-empty { color: var(--muted); font-size: .85rem; }
+.book-reco-dismiss { flex: 1 0 100%; }
+.book-card:has([data-reco-hide]) .book-actions { flex-wrap: wrap; }
+.reco-notices:not(:empty) { display: grid; gap: .5rem; margin-bottom: 1rem; }
+.reco-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem 1rem;
+    padding: .5rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--card-bg);
+}
+.hidden-recommendations { margin-top: 1.25rem; }
+.hidden-reco-list { list-style: none; margin: .75rem 0; }
+.hidden-reco-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    border-bottom: 1px solid var(--border);
+    padding: .5rem 0;
+}
+
 /* ---------- hero ---------- */
 .hero {
     background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 55%, #a855f7 100%);

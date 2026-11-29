@@ -15,8 +15,10 @@
     {% endwith %}
 
     <section id="reco-section" hidden>
-        <h2 class="section-title">✨ Рекомендации для вас</h2>
+        <h2 class="section-title" id="reco-title" tabindex="-1">✨ Рекомендации для вас</h2>
+        <div id="reco-notices" class="reco-notices" aria-live="polite"></div>
         <div class="book-grid" id="reco-grid"></div>
+        <p class="reco-empty" id="reco-empty" hidden>Пока нет рекомендаций.</p>
         <div class="scroll-sentinel" id="reco-more"></div>
     </section>
 
@@ -30,6 +32,7 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', path='/js/interests.js') }}"></script>
+<script src="{{ url_for('static', path='/js/book-recommendations.js') }}"></script>
 <script>
 (async () => {
     /* Популярное: cursor-пагинация по encoded_cursor */
@@ -57,34 +60,15 @@
     /* Персональные рекомендации — только для авторизованных */
     if (!getToken() && !(await refreshAccessToken())) return;
 
-    function startRecommendations() {
-        const recoSection = document.getElementById("reco-section");
-        const recoGrid = document.getElementById("reco-grid");
-        const recoPager = createCursorPager({
-            sentinel: document.getElementById("reco-more"),
-            async fetchPage(cursor) {
-                const qs = cursor ? `?encoded_cursor=${encodeURIComponent(cursor)}` : "";
-                const data = await apiFetch(`/books/main/recommendations${qs}`);
-                return { items: data.books, next: data.next_cursor, hasNext: Boolean(data.next_cursor) };
-            },
-            render(items, isFirst) {
-                if (isFirst) recoGrid.innerHTML = "";
-                if (items.length) recoSection.hidden = false;
-                recoGrid.insertAdjacentHTML("beforeend", items.map(bookCard).join(""));
-            },
-        });
-        recoPager.loadNext();
-    }
-
     const interests = await apiFetch("/users/me/interests").catch(() => null);
     if (interests?.onboarding_pending) {
         const panel = document.getElementById("reader-interests");
         showReaderInterests(panel, interests, () => {
             panel.hidden = true;
-            startRecommendations();
+            startBookRecommendations();
         });
     } else {
-        startRecommendations();
+        startBookRecommendations();
     }
 })();
 </script>

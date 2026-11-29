@@ -1,7 +1,8 @@
 import base64
 import json
 from dataclasses import replace
-from unittest.mock import Mock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from qdrant_client.models import ScoredPoint
@@ -9,6 +10,7 @@ from qdrant_client.models import ScoredPoint
 from app.product.dto.book.main_reco import (
     BookBlenderSlotsDTO,
     BookMainRecoCursorDTO,
+    BookPersonalizedRecoStatusDTO,
 )
 from app.product.exception.book.invalid_reco_cursor import InvalidRecoCursorEXC
 from types import SimpleNamespace
@@ -18,11 +20,14 @@ from app.product.service.infrastructure.query_handlers.book.main_reco import (
     BookColdCandidatesProvider,
     BookMainRecoBlender,
     BookPersonalizedReco,
+    BooksMainRecommendationsQH,
     ColdCandidateDTO,
     FeedSlot,
     _diversified_pick,
+    _recommendation_reason,
     _weighted_sample,
 )
+from app.product.dto.book.reco_feedback import BookRecoFeedbackDTO
 from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
 
 FAKE_SECRET = "test-secret-key"
@@ -299,9 +304,11 @@ def test_blender_full_sources_respects_slot_counts():
     result = BookMainRecoBlender().mix(slots, seed=42, page=0)
 
     assert len(result) == sum(SLOT_COUNTS.values())
-    assert len(set(result)) == len(result)
-    assert sum(1 for bid in result if 100 <= bid < 200) == SLOT_COUNTS[FeedSlot.PERSONALIZED]
-    assert sum(1 for bid in result if 200 <= bid < 300) == SLOT_COUNTS[FeedSlot.POPULAR]
+    assert len({pick.book_id for pick in result}) == len(result)
+    for source, start in zip(FeedSlot, (100, 200, 300, 400)):
+        picks = [pick for pick in result if pick.source is source]
+        assert len(picks) == SLOT_COUNTS[source]
+        assert all(start <= pick.book_id < start + 100 for pick in picks)
 
 
 def test_blender_exhausted_source_uses_fallback_chain():
@@ -315,7 +322,7 @@ def test_blender_exhausted_source_uses_fallback_chain():
     result = BookMainRecoBlender().mix(slots, seed=1, page=2)
 
     assert len(result) == sum(SLOT_COUNTS.values())
-    assert all(200 <= bid < 220 for bid in result)
+    assert all(200 <= pick.book_id < 220 and pick.source is FeedSlot.POPULAR for pick in result)
 
 
 def test_blender_dedupes_across_sources():
@@ -328,7 +335,103 @@ def test_blender_dedupes_across_sources():
 
     result = BookMainRecoBlender().mix(slots, seed=5, page=0)
 
-    assert sorted(result) == [1, 2, 3]
+    assert sorted(pick.book_id for pick in result) == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("source", "age_days", "category_id", "has_stats", "sales", "expected"),
+    [
+        (FeedSlot.NEW, 30, 1, False, 0, "new_read_category"),
+        (FeedSlot.NEW, 31, 1, False, 0, "store_selection"),
+        (FeedSlot.NEW, 1, 2, False, 0, "new_selected_category"),
+        (FeedSlot.NEW, 1, 3, False, 0, "new"),
+        (FeedSlot.POPULAR, 1, 1, True, 0, "popular"),
+        (FeedSlot.POPULAR, 1, 1, False, 3, "popular"),
+        (FeedSlot.POPULAR, 1, 1, False, 0, "store_selection"),
+        (FeedSlot.PERSONALIZED, 1, 2, False, 0, "personalized"),
+        (FeedSlot.PERSONALIZED, 1, 3, False, 0, "store_selection"),
+        (FeedSlot.EXPLORATION, 1, 1, False, 0, "exploration"),
+    ],
+)
+def test_reason_uses_actual_source_and_available_evidence(
+    source, age_days, category_id, has_stats, sales, expected,
+):
+    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    book = SimpleNamespace(
+        category_id=category_id, total_sales=sales, created_at=now - timedelta(days=age_days),
+    )
+    assert _recommendation_reason(
+        book,
+        source,
+        now=now,
+        reading_categories={1},
+        selected_categories={1, 2},
+        has_vector=False,
+        used_popularity_stats=has_stats,
+    ) == expected
+
+
+def test_feedback_lowers_vector_weights_and_removing_it_restores_them():
+    profile = CustomerRecoProfileDTO(
+        user_id=1, top_categories=[], top_authors=[], category_scores={},
+        author_scores={}, recent_searches=[], interacted_books=[], vector=[1.0],
+    )
+    points = [
+        ScoredPoint(id=1, version=0, score=0.8, payload={"author_id": 1, "category_id": 1}),
+        ScoredPoint(id=2, version=0, score=0.8, payload={"author_id": 2, "category_id": 1}),
+        ScoredPoint(id=3, version=0, score=0.8, payload={"author_id": 1, "category_id": 2}),
+        ScoredPoint(id=4, version=0, score=0.8, payload={"author_id": 2, "category_id": 2}),
+    ]
+    feedback = BookRecoFeedbackDTO(frozenset({5, 6}), frozenset({1}), frozenset({1}))
+    ranked = BookPersonalizedReco._rerank(points, profile, feedback=feedback)
+    assert [point.id for point in ranked] == [4, 2, 3, 1]
+    assert [point.score for point in ranked] == pytest.approx(
+        [0.8, 0.8 * 0.9, 0.8 * 0.75, 0.8 * 0.75 * 0.9]
+    )
+    assert [point.score for point in BookPersonalizedReco._rerank(points, profile)] == [0.8] * 4
+
+
+@pytest.mark.asyncio
+async def test_current_feedback_applies_to_a_reused_feed_cursor():
+    profile = CustomerRecoProfileDTO(
+        user_id=1, top_categories=[9], top_authors=[], category_scores={"9": 0.5},
+        author_scores={}, recent_searches=[], interacted_books=[],
+    )
+    now = datetime.now(timezone.utc)
+    books = {i: SimpleNamespace(id=i, category_id=9, created_at=now) for i in (7, 8)}
+    feedback = Mock(for_customer=AsyncMock(side_effect=[
+        BookRecoFeedbackDTO(),
+        BookRecoFeedbackDTO(hidden_ids=frozenset({7})),
+    ]))
+    repo = Mock(get_preview_by_ids=AsyncMock(side_effect=lambda ids: [books[i] for i in ids]))
+    seen = Mock(
+        ensure_new_session_allowed=AsyncMock(),
+        get_impressions=AsyncMock(return_value=set()),
+        new_session_id=Mock(return_value="feed-session"),
+        get=AsyncMock(return_value=[]),
+        add=AsyncMock(),
+        add_impressions=AsyncMock(),
+    )
+    qh = BooksMainRecommendationsQH(
+        user_reco_profile=Mock(get=AsyncMock(return_value=profile)),
+        customer_interests=Mock(get=AsyncMock(return_value=(False, []))),
+        feedback=feedback,
+        book_repository=repo,
+        book_reco_session=seen,
+        personalized=Mock(get=AsyncMock(return_value=([], BookPersonalizedRecoStatusDTO("vector", 0, 0)))),
+        popular=Mock(get=AsyncMock(return_value=([], None, False))),
+        new=Mock(get=AsyncMock(return_value=([7, 8], 7))),
+        exploration=Mock(get=AsyncMock(return_value=([], None))),
+        blender=BookMainRecoBlender(),
+    )
+
+    first_page = await qh.for_customer(1)
+    assert {item.book.id for item in first_page.books} == {7, 8}
+    assert {item.reason for item in first_page.books} == {"new_read_category"}
+    second_page = await qh.for_customer(1, first_page.next_cursor)
+    assert [item.book.id for item in second_page.books] == [8]
+    seen.ensure_new_session_allowed.assert_awaited_once_with(1)
+    seen.get.assert_awaited_once_with("feed-session")
 
 
 def test_blender_deterministic_by_seed_and_page():

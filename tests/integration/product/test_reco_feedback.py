@@ -1,0 +1,167 @@
+from contextlib import asynccontextmanager
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from dishka import Provider, Scope, from_context, make_async_container, provide
+from dishka.integrations.fastapi import setup_dishka
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config.user.jwt.roles import AUTHORIZED_CUSTOMER
+from app.core.error_handlers import register_error_handlers
+from app.product.api.routers.book import book_router
+from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
+from app.product.db.postgres.models.book import BookPopularityStatsModel
+from app.product.db.postgres.repositories.sqlalchemy.reco_feedback import BookRecoFeedbackSQLAlchemyREPO
+from app.product.dto.book.main_reco import BookMainRecoCursorDTO
+from app.product.service.infrastructure.query_handlers.book.main_reco import (
+    BookMainExplorationReco,
+    BookMainNewReco,
+    BookMainPopularReco,
+    BookPersonalizedReco,
+    ColdCandidateDTO,
+)
+from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
+from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
+from app.user.api import dependencies
+from app.user.db.postgres.models import UserModel
+from app.user.dto.customer.authorized import CustomerAuthorizedDTO
+from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
+
+
+class FeedbackTestProvider(Provider):
+    session = from_context(AsyncSession, scope=Scope.APP)
+    transaction = provide(SQLAlchemyTransaction, scope=Scope.REQUEST)
+    repository = provide(BookRecoFeedbackSQLAlchemyREPO, scope=Scope.REQUEST)
+    feedback = provide(BookRecoFeedbackUC, scope=Scope.REQUEST)
+
+
+@pytest.fixture
+def clean_redis():
+    pass
+
+
+async def add_catalog(db_session: AsyncSession, count: int) -> tuple[list[UserModel], list[BookModel]]:
+    users = [
+        UserModel(email=f"reader-{i}@example.org", username=f"reader-{i}")
+        for i in range(2)
+    ]
+    author = AuthorModel(slug="feedback-author", name="Автор")
+    category = BookCategoryModel(slug="feedback-category", title="Категория")
+    books = [
+        BookModel(
+            title=f"Книга {i}", slug=f"feedback-{i}", price=Decimal("100.00"),
+            author=author, category=category, random_key=i,
+        )
+        for i in range(1, count + 1)
+    ]
+    db_session.add_all([*users, *books])
+    await db_session.flush()
+    return users, books
+
+
+@pytest.mark.asyncio
+async def test_hidden_api_is_idempotent_paginated_and_private(db_session, monkeypatch):
+    users, books = await add_catalog(db_session, count=21)
+    tokens = {"reader": users[0].id, "other": users[1].id}
+
+    def decode(token):
+        return CustomerAuthorizedDTO(
+            type="access_token", jti=token, exp=1, iat=0,
+            sub=tokens[token], role=AUTHORIZED_CUSTOMER,
+        )
+
+    monkeypatch.setattr(dependencies, "is_valid_jwt_access_token", decode)
+    app = FastAPI()
+    app.include_router(book_router, prefix="/api")
+    register_error_handlers(app)
+    api_session = AsyncSession(
+        bind=await db_session.connection(), expire_on_commit=False, join_transaction_mode="create_savepoint",
+    )
+    container = make_async_container(FeedbackTestProvider(), context={AsyncSession: api_session})
+    setup_dishka(container, app)
+    path = "/api/books/main/recommendations/hidden"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get(path)).status_code == 403
+            client.headers["Authorization"] = "Bearer reader"
+            for book in books:
+                assert (await client.put(f"{path}/{book.id}")).status_code == 204
+            assert (await client.put(f"{path}/{books[0].id}")).status_code == 204
+            assert (await client.put(f"{path}/{max(book.id for book in books) + 1}")).status_code == 404
+
+            response = await client.get(path)
+            assert response.status_code == 200
+            first = response.json()
+            assert first["has_next"]
+            assert [book["id"] for book in first["books"]] == [book.id for book in books[:0:-1]]
+
+            other = {"Authorization": "Bearer other"}
+            assert (await client.get(path, headers=other)).json()["books"] == []
+            assert (await client.delete(f"{path}/{books[0].id}", headers=other)).status_code == 204
+            second = (await client.get(path, params={"id_cursor": first["next"]})).json()
+            assert not second["has_next"]
+            assert [book["id"] for book in second["books"]] == [books[0].id]
+
+            for _ in range(2):
+                assert (await client.delete(f"{path}/{books[0].id}")).status_code == 204
+            assert (await client.get(path, params={"id_cursor": first["next"]})).json()["books"] == []
+    finally:
+        await container.close()
+        await api_session.close()
+
+
+@pytest.mark.asyncio
+async def test_all_main_feed_sources_exclude_the_hidden_book(db_session):
+    users, books = await add_catalog(db_session, count=2)
+    user, hidden, available = users[0], *books
+    feedback_repo = BookRecoFeedbackSQLAlchemyREPO(db_session)
+    await feedback_repo.hide(user.id, hidden.id)
+    db_session.add_all([
+        BookPopularityStatsModel(book_id=book.id, stat_date=date.today(), popularity_score=Decimal("2"))
+        for book in books
+    ])
+    await db_session.flush()
+
+    @asynccontextmanager
+    async def sessions():
+        yield db_session
+
+    db_helper = SimpleNamespace(session_factory=sessions)
+    cold = Mock(get=AsyncMock(return_value=[
+        ColdCandidateDTO(book.id, book.category_id, book.author_id, 1.0, 1.0, 1.0)
+        for book in books
+    ]))
+    profile = CustomerRecoProfileDTO(
+        user_id=user.id, top_categories=[], top_authors=[], category_scores={},
+        author_scores={}, recent_searches=[], interacted_books=[],
+    )
+    cursor = BookMainRecoCursorDTO.initial(seed=2, session_id="test")
+    feedback = await feedback_repo.for_customer(user.id)
+    assert feedback.hidden_ids == {hidden.id}
+    assert feedback.weight(available.author_id, available.category_id) == pytest.approx(0.75 * 0.90)
+
+    personalized = BookPersonalizedReco(db_helper, Mock(), Mock(), cold)
+    for selected, history in (([], []), ([available.category_id], []), ([], [available.category_id])):
+        profile.selected_category_ids = selected
+        profile.top_categories = history
+        picks, _ = await personalized.get(user.id, 1, cursor, profile, [], feedback=feedback)
+        assert picks == [available.id]
+    picks, _ = await BookMainNewReco(db_helper).get(1, cursor, profile, [], feedback=feedback)
+    assert picks == [available.id]
+    picks, _, used_stats = await BookMainPopularReco(db_helper, cold).get(
+        1, cursor, [], user_id=user.id, feedback=feedback,
+    )
+    assert picks == [available.id]
+    assert used_stats
+    picks, _ = await BookMainExplorationReco(db_helper).get(1, cursor, [], user_id=user.id)
+    assert picks == [available.id]
+
+    await feedback_repo.restore(user.id, hidden.id)
+    feedback = await feedback_repo.for_customer(user.id)
+    assert feedback.hidden_ids == set()
+    assert feedback.weight(available.author_id, available.category_id) == 1

@@ -233,6 +233,13 @@ function bookCard(book) {
     const category = book.category
         ? `<span class="book-category">${esc(book.category)}</span>`
         : "";
+    const reason = book.reason
+        ? `<p class="book-reco-reason">${esc(book.reason.text)}</p>`
+        : "";
+    const dismiss = book.reason
+        ? `<button class="btn-ghost btn btn-sm book-reco-dismiss" type="button" data-reco-hide
+             aria-label="Не интересно — ${esc(book.title)}">Не интересно</button>`
+        : "";
 
     return `
     <article class="book-card" data-book-id="${book.id}">
@@ -242,6 +249,7 @@ function bookCard(book) {
             ${category}
             <a href="/books/${esc(book.slug)}" class="book-title">${esc(book.title)}</a>
             <span class="book-author">${esc(author)}</span>
+            ${reason}
             <div class="book-meta">
                 <span class="book-price">${fmtPrice(book.price)}</span>
                 ${rating} ${availability}
@@ -250,6 +258,7 @@ function bookCard(book) {
         <div class="book-actions">
             <button class="btn btn-sm" data-cart-btn onclick="addToCart(${book.id})">🧺 В корзину</button>
             <button class="btn-ghost btn btn-sm" data-wish-btn onclick="addToWishlist(${book.id})" title="В избранное">❤️</button>
+            ${dismiss}
         </div>
     </article>`;
 }

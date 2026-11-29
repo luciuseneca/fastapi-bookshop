@@ -11,15 +11,24 @@
     {% with interests_onboarding = false %}
         {% include "customer/_interests_form.html" %}
     {% endwith %}
+    <section class="card hidden-recommendations" aria-labelledby="hidden-reco-title">
+        <h2 id="hidden-reco-title">Скрытые книги</h2>
+        <ul id="hidden-reco-list" class="hidden-reco-list"></ul>
+        <p id="hidden-reco-empty" class="reco-empty" aria-live="polite" hidden>Скрытых книг пока нет.</p>
+        <p id="hidden-reco-error" class="form-error" role="alert"></p>
+        <button class="btn btn-ghost btn-sm" type="button" id="hidden-reco-more" hidden>Показать ещё</button>
+    </section>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', path='/js/interests.js') }}"></script>
+<script src="{{ url_for('static', path='/js/book-recommendations.js') }}"></script>
 <script>
 (async () => {
     if (!await requireAuth()) return;
 
+    startHiddenBookSettings();
     const error = document.getElementById("interests-load-error");
     const retry = document.getElementById("interests-retry");
     async function loadInterests() {

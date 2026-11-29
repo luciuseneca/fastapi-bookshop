@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal
 
 from app.core.config.base import get_settings
@@ -11,6 +12,10 @@ from app.product.db.postgres.models.book import BookModel
 from app.product.exception.book.invalid_reco_cursor import InvalidRecoCursorEXC
 
 PersonalizedMode = Literal["vector", "collaborative"]
+RecommendationReason = Literal[
+    "new_read_category", "new_selected_category", "new",
+    "popular", "personalized", "exploration", "store_selection",
+]
 
 _PERSONALIZED_MODES = ("vector", "collaborative")
 _MAX_SESSION_ID_LEN = 64
@@ -136,7 +141,26 @@ class BookBlenderSlotsDTO:
     exploration: list[int]
 
 
-@dataclass
+class FeedSlot(StrEnum):
+    PERSONALIZED = "personalized"
+    POPULAR = "popular"
+    NEW = "new"
+    EXPLORATION = "exploration"
+
+
+@dataclass(frozen=True, slots=True)
+class BookRecoPickDTO:
+    book_id: int
+    source: FeedSlot
+
+
+@dataclass(slots=True)
+class BookRecommendationDTO:
+    book: BookModel
+    reason: RecommendationReason
+
+
+@dataclass(slots=True)
 class BookRecommendationsDTO:
-    books: list[BookModel]
+    books: list[BookRecommendationDTO]
     next_cursor: str | None

@@ -22,6 +22,7 @@ from app.core.db.postgres import DatabaseHelper
 from app.product.db.postgres.repositories.sqlalchemy.author import BookAuthorSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.category import BookCategorySQLAlchemyREPO
+from app.product.db.postgres.repositories.sqlalchemy.reco_feedback import BookRecoFeedbackSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.review import BookReviewSQLAlchemyREPO
 from app.product.db.elasticsearch.indexes.books import BooksElasticIndex
 from app.product.db.elasticsearch.repositories.books import BooksElasticREPO
@@ -46,6 +47,7 @@ from app.product.service.infrastructure.query_handlers.book.main_reco import (
 from app.product.service.infrastructure.query_handlers.book.similar import BookContentSimilarQH
 from app.product.service.infrastructure.query_handlers.review.filter import BookReviewFilterQH
 from app.product.service.usecase.book.personal_reco import BookPersonalRecoForCustomerUC
+from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
 from app.product.service.usecase.review.write import WriteReview
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.service.infrastructure.ollama.embedder import OllamaEmbedder
@@ -53,6 +55,9 @@ from app.shared.service.infrastructure.redis.clients import RedisClient
 
 class BookProvider(Provider):
     scope = Scope.REQUEST
+
+    feedback_repository = provide(BookRecoFeedbackSQLAlchemyREPO)
+    feedback_use_case = provide(BookRecoFeedbackUC)
 
     @provide
     def cold_candidates_provider(
@@ -123,6 +128,7 @@ class BookProvider(Provider):
         self,
         user_reco_profile: CustomerPersonalBooksRecoProfile,
         customer_interests: CustomerInterestsSQLAlchemyREPO,
+        feedback: BookRecoFeedbackSQLAlchemyREPO,
         personalized_source: BookPersonalizedReco,
         popular_source: BookMainPopularReco,
         new_books_source: BookMainNewReco,
@@ -134,6 +140,7 @@ class BookProvider(Provider):
         return BooksMainRecommendationsQH(
             user_reco_profile=user_reco_profile,
             customer_interests=customer_interests,
+            feedback=feedback,
             personalized=personalized_source,
             popular=popular_source,
             new=new_books_source,

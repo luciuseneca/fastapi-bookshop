@@ -13,6 +13,7 @@ from app.order.db.models.order import (
     PaymentModel,
     AddressModel,
 )
+from app.product.db.postgres.models.reco_feedback import BookRecommendationDismissalModel
 from app.order.db.models.wishlist import WishlistModel
 from app.order.db.models.cart import CartModel, CartItemModel
 from app.support.models import (

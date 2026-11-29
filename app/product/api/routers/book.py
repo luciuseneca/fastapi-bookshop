@@ -6,6 +6,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Path,
     Query,
     status,
 )
@@ -29,6 +30,7 @@ from app.product.api.responses.book.main_reco import BooksMainRecoRESP
 from app.product.api.responses.book.preview import (
     BooksContentSimilarRESP,
     BooksPreviewPaginationRESP,
+    BooksPreviewRESP,
 )
 from app.product.api.responses.book.detail import BookDetailRESP
 from app.product.service.infrastructure.query_handlers.book.detail import BookDetailQH
@@ -41,6 +43,7 @@ from app.product.service.infrastructure.query_handlers.book.similar import (
 )
 from app.product.service.infrastructure.taskiq.tasks.book.qdrant_index import qdrant_index_books_task
 from app.product.service.infrastructure.taskiq.tasks.book.update_popular_books import update_books_popularity
+from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
 from app.shared.api.requests.cursor_pagintaion import (
     CursorEncodedPaginationREQT,
     CursorIDPaginationREQT,
@@ -74,6 +77,49 @@ async def get_main_book_recommendations(
         books=page.books,
         next_cursor=page.next_cursor,
     )
+
+
+@book_router.get("/main/recommendations/hidden", summary="Скрытые рекомендации")
+@inject
+async def list_hidden_recommendations(
+    feedback: FromDishka[BookRecoFeedbackUC],
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+    id_cursor: int | None = Query(None, ge=1, le=2**63 - 1),
+) -> BooksPreviewPaginationRESP:
+    page = await feedback.list_hidden(user_id=user.sub, before_id=id_cursor)
+    return BooksPreviewPaginationRESP(
+        books=[BooksPreviewRESP.from_model(book) for book in page.books],
+        next=page.next,
+        has_next=page.next is not None,
+    )
+
+
+@book_router.put(
+    "/main/recommendations/hidden/{book_id}",
+    summary="Скрыть книгу из рекомендаций",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@inject
+async def hide_recommendation(
+    feedback: FromDishka[BookRecoFeedbackUC],
+    book_id: int = Path(ge=1, le=2**31 - 1),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> None:
+    await feedback.hide(user_id=user.sub, book_id=book_id)
+
+
+@book_router.delete(
+    "/main/recommendations/hidden/{book_id}",
+    summary="Вернуть книгу в рекомендации",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@inject
+async def restore_recommendation(
+    feedback: FromDishka[BookRecoFeedbackUC],
+    book_id: int = Path(ge=1, le=2**31 - 1),
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> None:
+    await feedback.restore(user_id=user.sub, book_id=book_id)
 
 
 @book_router.get(
