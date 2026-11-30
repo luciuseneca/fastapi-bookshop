@@ -158,7 +158,6 @@ async def customer_logout_router(
     await user_logout.from_device(refresh_token)
 
     clear_auth_cookies(response)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @customer_router.post(
@@ -177,7 +176,6 @@ async def customer_logout_all_sessions_router(
     await user_logout.from_all_devices(refresh_token)
 
     clear_auth_cookies(response)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @customer_router.post("/qdrant/init/collection")

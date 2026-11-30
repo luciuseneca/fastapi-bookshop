@@ -10,7 +10,6 @@ from app.user.services.domain.customer.make_oauth import customer_make_is_google
 from app.user.services.domain.customer.validate.is_oauth import is_not_oauth_customer
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
-from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
@@ -47,11 +46,11 @@ class CustomerGoogleAuthorizationUC:
         
         refresh_token_data = JWTRefreshTokenDTO(sub=user_id)
         refresh_token = self.jwt_generator.refresh_token(token_data=refresh_token_data)
-        refresh_token_payload = jwt_decode(refresh_token)
 
         await self.jwt_refresh_session.create(
             user_id=user_id,
-            jti=refresh_token_payload.jti,
+            session_id=refresh_token_data.session_id,
+            jti=refresh_token_data.jti,
             ttl=jwt_refresh_session_time_conf(),
         )
 

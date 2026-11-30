@@ -7,7 +7,6 @@ from fastapi import (
     WebSocket,
     status,
 )
-from jwt.exceptions import PyJWTError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.user.exception.jwt.csrf import CsrfTokenInvalidERR
@@ -18,7 +17,7 @@ from app.user.services.infrastructure.jwt.validate.is_valid_access import is_val
 from app.core.config.base import get_settings
 from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_CUSTOMER
 from app.core.config.shared.api.auth_headers import AUTHORIZATION_BEARER_FIELD_CONF, AUTHORIZATION_REQUEST_FIELD_CONF
-from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode_refresh
 
 security = HTTPBearer(auto_error=False)
 
@@ -127,11 +126,5 @@ def get_jwt_refresh_cookie(request: Request) -> str:
     if not refresh_token:
         raise JwtInvalidERR()
 
-    try:
-        payload = jwt_decode(refresh_token)
-    except PyJWTError:
-        raise JwtInvalidERR()
-
-    if payload.type != settings.jwt.refresh_token_field:
-        raise JwtInvalidERR()
+    jwt_decode_refresh(refresh_token)
     return refresh_token

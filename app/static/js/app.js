@@ -13,18 +13,18 @@ const IS_MANAGER_SCOPE = document.documentElement.dataset.tokenScope === "manage
 const TOKEN_KEY = IS_MANAGER_SCOPE ? "manager_access_token" : "access_token";
 const SCOPE_ROLE = IS_MANAGER_SCOPE ? "authorized_manager" : "authorized_user";
 
-/** Роль из payload access-токена. Только для UI — подпись проверяет бэкенд. */
-function tokenRole(token) {
+/** Payload access-токена для UI. Подпись проверяет бэкенд. */
+function tokenPayload(token) {
     try {
         const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
         const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
-        return JSON.parse(atob(padded)).role ?? null;
+        return JSON.parse(atob(padded));
     } catch {
         return null;
     }
 }
 
-const isScopeToken = (t) => !!t && tokenRole(t) === SCOPE_ROLE;
+const isScopeToken = (t) => !!t && tokenPayload(t)?.role === SCOPE_ROLE;
 
 /* Токен чужой роли (или выданный до разделения областей) считаем отсутствующим. */
 const getToken = () => {
@@ -59,13 +59,24 @@ function csrfHeaders(headers = {}) {
 
 let accessTokenRefreshPromise = null;
 
-async function refreshAccessToken() {
-    // Refresh-токен ротируется после каждого обмена. Все одновременные
-    // потребители страницы должны ждать один запрос, иначе второй запрос
-    // может быть воспринят сервером как replay старого refresh-токена.
+function withRefreshCookieLock(callback) {
+    // Витрина и панель менеджера используют одну refresh-cookie на origin.
+    return navigator.locks
+        ? navigator.locks.request("bookshop-refresh-cookie", callback)
+        : callback();
+}
+
+async function refreshAccessToken(rejectedToken = null) {
     if (accessTokenRefreshPromise) return accessTokenRefreshPromise;
 
-    accessTokenRefreshPromise = refreshAccessTokenOnce();
+    accessTokenRefreshPromise = withRefreshCookieLock(() => {
+        const current = getToken();
+        if (current && current !== rejectedToken && tokenPayload(current)?.exp > Date.now() / 1000) {
+            return current;
+        }
+        // Читаем CSRF-cookie после получения блокировки.
+        return refreshAccessTokenOnce();
+    });
 
     try {
         return await accessTokenRefreshPromise;
@@ -135,7 +146,7 @@ async function apiFetch(path, options = {}, _retry = true) {
         let detail = res.statusText;
         try { detail = (await res.json()).detail ?? detail; } catch { /* ignore */ }
         if (_retry && (res.status === 401 || (res.status === 403 && detail === "token is invalid"))) {
-            const newToken = await refreshAccessToken();
+            const newToken = await refreshAccessToken(token);
             if (newToken) return apiFetch(path, options, false);
         }
         throw new ApiError(res.status, detail);
@@ -157,10 +168,12 @@ async function requireAuth() {
 }
 
 async function logout(everywhere = false) {
-    try {
-        await apiFetch(`/users/logout${everywhere ? "/all" : ""}`, { method: "POST" });
-    } catch { /* уже разлогинен */ }
-    clearToken();
+    await withRefreshCookieLock(async () => {
+        try {
+            await apiFetch(`/users/logout${everywhere ? "/all" : ""}`, { method: "POST" }, false);
+        } catch { /* уже разлогинен */ }
+        clearToken();
+    });
     location.href = "/";
 }
 

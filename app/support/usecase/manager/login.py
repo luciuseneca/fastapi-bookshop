@@ -3,7 +3,6 @@ from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.pair import JWTTokensDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.customer.invalid_creds import CustomerInvalidCredentialsERR
-from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.user.services.infrastructure.customer.check_password import user_check_password
@@ -50,14 +49,13 @@ class ManagerLoginUC:
             JWTAccessTokenDTO(sub=user_id, role=AUTHORIZED_MANAGER)
         )
 
-        refresh_token = self.jwt_generator.refresh_token(
-            JWTRefreshTokenDTO(sub=user_id)
-        )
-        refresh_token_payload = jwt_decode(refresh_token)
+        refresh_token_data = JWTRefreshTokenDTO(sub=user_id)
+        refresh_token = self.jwt_generator.refresh_token(refresh_token_data)
 
         await self.jwt_refresh_session.create(
             user_id=user_id,
-            jti=refresh_token_payload.jti,
+            session_id=refresh_token_data.session_id,
+            jti=refresh_token_data.jti,
             ttl=jwt_refresh_session_time_conf(),
         )
 

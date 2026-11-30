@@ -1,11 +1,11 @@
 from dataclasses import dataclass
-from typing import Literal
 
 @dataclass(frozen=True)
 class CustomerAuthorizedDTO:
-    type: Literal["access_token"]
+    type: str
     jti: str
     exp: int
     iat: int
     sub: int
     role: str | None = None
+    session_id: str | None = None

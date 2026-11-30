@@ -1,91 +1,67 @@
-import time
+from enum import IntEnum
+
 from app.core.config.base import get_settings
+from app.core.config.user.jwt.refresh_session_time import jwt_refresh_user_sessions_conf
 from app.shared.service.infrastructure.redis.clients import RedisClient
-from app.core.config.user.jwt.refresh_session_time import jwt_refresh_user_session_conf, jwt_refresh_user_sessions_conf
+from app.user.services.infrastructure.jwt.refresh_scripts import (
+    CREATE_REFRESH_SESSION,
+    REVOKE_ALL_REFRESH_SESSIONS,
+    REVOKE_REFRESH_SESSION,
+    ROTATE_REFRESH_SESSION,
+)
+
+
+class RefreshRotationResult(IntEnum):
+    INVALID = 0
+    ROTATED = 1
+    REPLAY = 2
+
 
 class JWTRefreshAuthSession:
-    def __init__(
-        self,
-        redis_connection: RedisClient,
-    ):
+    def __init__(self, redis_connection: RedisClient):
         self._redis = redis_connection
         self.settings = get_settings()
 
-    async def create(
+    async def create(self, user_id: str, session_id: str, jti: str, ttl: int) -> None:
+        created = await self._redis.eval(
+            CREATE_REFRESH_SESSION,
+            keys=[jwt_refresh_user_sessions_conf(user_id)],
+            args=[session_id, jti, ttl, self.settings.auth.max_auth_user_sessions],
+        )
+        if not created:
+            raise RuntimeError("Could not create a refresh session")
+
+    async def rotate(
         self,
-        user_id: int,
+        user_id: str,
+        session_id: str | None,
         jti: str,
+        new_jti: str,
         ttl: int,
-    ):
-        sessions_key = jwt_refresh_user_sessions_conf(user_id)
-        sessions_count = await self._redis.sorted_set.count(
-            sessions_key
+    ) -> RefreshRotationResult:
+        result = await self._redis.eval(
+            ROTATE_REFRESH_SESSION,
+            keys=[jwt_refresh_user_sessions_conf(user_id)],
+            args=[*self._token_args(user_id, session_id, jti), new_jti, ttl],
+        )
+        return RefreshRotationResult(result)
+
+    async def remove(self, user_id: str, session_id: str | None, jti: str) -> None:
+        await self._redis.eval(
+            REVOKE_REFRESH_SESSION,
+            keys=[jwt_refresh_user_sessions_conf(user_id)],
+            args=self._token_args(user_id, session_id, jti),
         )
 
-        if sessions_count >= self.settings.auth.max_auth_user_sessions:
-            oldest_session = await self._redis.sorted_set.range(
-                key=sessions_key,
-                start=0,
-                stop=0,
-            )
+    async def remove_all_user_sessions(
+        self, user_id: str, session_id: str | None, jti: str,
+    ) -> bool:
+        return bool(await self._redis.eval(
+            REVOKE_ALL_REFRESH_SESSIONS,
+            keys=[jwt_refresh_user_sessions_conf(user_id)],
+            args=self._token_args(user_id, session_id, jti),
+        ))
 
-            if oldest_session:
-                oldest_jti = oldest_session[0]
-
-                if isinstance(oldest_jti, bytes):
-                    oldest_jti = oldest_jti.decode()
-                
-                await self.remove(
-                    user_id=user_id,
-                    jti=oldest_jti,
-                )
-
-        await self._redis.string.add(
-            key=jwt_refresh_user_session_conf(jti),
-            value=user_id,
-            ex=ttl,
-        )
-
-        await self._redis.sorted_set.add(
-            key=sessions_key,
-            mapping={jti: time.time()},
-        )
-
-        await self._redis.key.expire(
-            key=sessions_key,
-            ttl=ttl,
-        )
-
-    async def is_exists(self, jti: str) -> bool:
-        return await self._redis.key.exists(
-            jwt_refresh_user_session_conf(jti)
-        )
-
-    async def remove(self, user_id: int, jti: str):
-        await self._redis.key.remove(jwt_refresh_user_session_conf(jti))
-        await self._redis.sorted_set.remove(
-            jwt_refresh_user_sessions_conf(user_id),
-            jti,
-        )
-
-    async def remove_all_user_sessions(self, user_id: int):
-        sessions_key = jwt_refresh_user_sessions_conf(user_id)
-
-        jtis = await self._redis.sorted_set.range(
-            sessions_key,
-            0,
-            -1,
-        )
-        
-        if not jtis:
-            return
-
-        jwt_refresh_keys = [
-            jwt_refresh_user_session_conf(
-                jti.decode() if isinstance(jti, bytes) else jti
-            )
-            for jti in jtis
-        ]
-
-        await self._redis.key.remove(*jwt_refresh_keys)
-        await self._redis.key.remove(sessions_key)
+    @staticmethod
+    def _token_args(user_id: str, session_id: str | None, jti: str) -> list[str | int]:
+        return [user_id, session_id if session_id is not None else jti, jti, int(session_id is None)]

@@ -1,48 +1,41 @@
+import asyncio
+
 import pytest
-from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
-from app.core.config.base import get_settings
-from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
+
+from app.core.config.user.jwt.refresh_session_time import jwt_refresh_user_sessions_conf
+from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.user.services.infrastructure.jwt.decode import jwt_decode
 
-settings = get_settings()
 
 @pytest.mark.asyncio
 async def test_refresh_sessions_limit_removes_oldest(
-    jwt_generator,
-    jwt_refresh_session,
+    jwt_refresh_update_usecase, jwt_refresh_session, start_refresh_session, customer_db, monkeypatch,
+):
+    user_id = str(customer_db.id)
+    monkeypatch.setattr(jwt_refresh_session.settings.auth, "max_auth_user_sessions", 2)
+
+    oldest = await start_refresh_session(user_id)
+    other = await start_refresh_session(user_id)
+    newest = await start_refresh_session(user_id)
+
+    with pytest.raises(JwtInvalidERR):
+        await jwt_refresh_update_usecase.execute(oldest)
+
+    await jwt_refresh_update_usecase.execute(other)
+    await jwt_refresh_update_usecase.execute(newest)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_logins_respect_session_limit(
+    jwt_refresh_session, start_refresh_session, current_refresh_jti, redis_connection, monkeypatch,
 ):
     user_id = "1"
+    limit = 2
+    monkeypatch.setattr(jwt_refresh_session.settings.auth, "max_auth_user_sessions", limit)
 
-    max_sessions = settings.auth.max_auth_user_sessions
-    refresh_tokens = []
+    tokens = await asyncio.gather(*(start_refresh_session(user_id) for _ in range(6)))
 
-    for _ in range(max_sessions):
-        refresh = jwt_generator.refresh_token(
-            JWTRefreshTokenDTO(sub=user_id)
-        )
-
-        payload = jwt_decode(refresh)
-
-        await jwt_refresh_session.create(
-            user_id=user_id,
-            jti=payload.jti,
-            ttl=jwt_refresh_session_time_conf(),
-        )
-
-        refresh_tokens.append(payload.jti)
-
-    oldest_jti = refresh_tokens[0]
-
-    new_refresh = jwt_generator.refresh_token(
-        JWTRefreshTokenDTO(sub=user_id)
-    )
-    new_payload = jwt_decode(new_refresh)
-    
-    await jwt_refresh_session.create(
-        user_id=user_id,
-        jti=new_payload.jti,
-        ttl=jwt_refresh_session_time_conf(),
-    )
-
-    exists = await jwt_refresh_session.is_exists(oldest_jti)
-    assert exists is False
+    index = jwt_refresh_user_sessions_conf(user_id)
+    assert await redis_connection.zcard(index) == limit
+    current_jtis = [await current_refresh_jti(jwt_decode(token)) for token in tokens]
+    assert sum(jti is not None for jti in current_jtis) == limit

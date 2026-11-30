@@ -1,14 +1,15 @@
+from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
+from app.core.config.user.jwt.roles import client_role_to_jwt_role
 from app.user.db.postgres.models import UserStatusENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.user.exception.jwt.replay_detected import JwtRefreshReplayDetectedERR
-from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
-from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
-from app.core.config.user.jwt.roles import client_role_to_jwt_role
-from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode_refresh
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
+from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession, RefreshRotationResult
+
 
 class JwtRefreshTokenUpdateUC:
     def __init__(
@@ -21,51 +22,33 @@ class JwtRefreshTokenUpdateUC:
         self.jwt_refresh_session = jwt_refresh_session
         self.user_repository = user_repository
 
-    def _refresh_token_payload(self, refresh_token: str) -> tuple:
-        payload = jwt_decode(refresh_token)
+    async def execute(self, refresh_token: str) -> tuple[str, str]:
+        payload = jwt_decode_refresh(refresh_token)
+        user_id = str(payload.sub)
 
-        user_id = payload.sub
-        jti = payload.jti
-
-        return user_id, jti
-
-    async def execute(self, refresh_token: str) -> tuple:
-        user_id, jti = self._refresh_token_payload(refresh_token)
-        refresh_is_exists = await self.jwt_refresh_session.is_exists(jti)
-
-        if not refresh_is_exists:
-            await self.jwt_refresh_session.remove_all_user_sessions(user_id)
-            raise JwtRefreshReplayDetectedERR()
-
-        # роль не хранится в refresh-токене: берём актуальную из БД,
-        # чтобы менеджер не терял роль, а деактивированный аккаунт — не продлевался
+        # Берём актуальные статус и роль из БД перед выпуском токенов.
         user = await self.user_repository.get_by_id(int(user_id))
-
         if user is None or user.status != UserStatusENUM.ACTIVE:
-            await self.jwt_refresh_session.remove_all_user_sessions(user_id)
+            await self.jwt_refresh_session.remove(user_id, payload.session_id, payload.jti)
             raise JwtInvalidERR()
 
-        await self.jwt_refresh_session.remove(
-            user_id=user_id,
-            jti=jti,
+        # Старые JWT получают ID цепочки из первого JTI при первой ротации.
+        refresh_data = JWTRefreshTokenDTO(sub=user_id, session_id=payload.session_id or payload.jti)
+        new_refresh = self.jwt_generator.refresh_token(refresh_data)
+        new_access = self.jwt_generator.access_token(
+            JWTAccessTokenDTO(sub=user_id, role=client_role_to_jwt_role(user.role))
         )
 
-        new_refresh = self.jwt_generator.refresh_token(
-            JWTRefreshTokenDTO(sub=user_id)
-        )
-        new_refresh_payload = jwt_decode(new_refresh)
-
-        await self.jwt_refresh_session.create(
+        result = await self.jwt_refresh_session.rotate(
             user_id=user_id,
-            jti=new_refresh_payload.jti,
+            session_id=payload.session_id,
+            jti=payload.jti,
+            new_jti=refresh_data.jti,
             ttl=jwt_refresh_session_time_conf(),
         )
-
-        new_access = self.jwt_generator.access_token(
-            JWTAccessTokenDTO(
-                sub=user_id,
-                role=client_role_to_jwt_role(user.role),
-            )
-        )
+        if result == RefreshRotationResult.REPLAY:
+            raise JwtRefreshReplayDetectedERR()
+        if result == RefreshRotationResult.INVALID:
+            raise JwtInvalidERR()
 
         return new_access, new_refresh

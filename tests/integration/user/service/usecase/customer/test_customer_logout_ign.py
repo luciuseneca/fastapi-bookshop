@@ -1,76 +1,44 @@
 import pytest
-from unittest.mock import patch
-from app.core.config.base import get_settings
+
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
+from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
+from app.user.exception.jwt.invalid import JwtInvalidERR
+from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.refresh_session import RefreshRotationResult
+
 
 @pytest.mark.asyncio
-@patch("app.user.services.usecase.customer.logout.jwt_decode")
-async def test_customer_logout_from_device_success(
-    mock_jwt_decode,
-    customer_logout_usecase,
-    jwt_refresh_session,
+async def test_customer_logout_from_device_revokes_rotated_session(
+    customer_logout_usecase, jwt_refresh_session, start_refresh_session, current_refresh_jti,
 ):
-    settings = get_settings()
-    user_id = 1
-    jti = "test_jti"
+    user_id = "1"
+    refresh = await start_refresh_session(user_id)
+    other = jwt_decode(await start_refresh_session(user_id))
+    payload = jwt_decode(refresh)
+    new_data = JWTRefreshTokenDTO(sub=user_id, session_id=payload.session_id)
 
-    mock_jwt_decode.return_value = type(
-        "Payload",
-        (),
-        {
-            "sub": user_id,
-            "jti": jti,
-        },
-    )()
+    assert await jwt_refresh_session.rotate(
+        user_id, payload.session_id, payload.jti, new_data.jti, jwt_refresh_session_time_conf(),
+    ) == RefreshRotationResult.ROTATED
 
-    await jwt_refresh_session.create(
-        user_id=user_id,
-        jti=jti,
-        ttl=jwt_refresh_session_time_conf(),
-    )
-    assert await jwt_refresh_session.is_exists(jti)
+    with pytest.raises(JwtInvalidERR):
+        await customer_logout_usecase.from_all_devices(refresh)
 
-    await customer_logout_usecase.from_device("refresh_token")
+    await customer_logout_usecase.from_device(refresh)
 
-    assert not await jwt_refresh_session.is_exists(jti)
+    assert await current_refresh_jti(payload) is None
+    assert await current_refresh_jti(other) == other.jti
 
 
 @pytest.mark.asyncio
-@patch("app.user.services.usecase.customer.logout.jwt_decode")
 async def test_customer_logout_from_all_devices_success(
-    mock_jwt_decode,
-    customer_logout_usecase,
-    jwt_refresh_session,
+    customer_logout_usecase, start_refresh_session, current_refresh_jti,
 ):
-    settings = get_settings()
-    user_id = 1
-    jti_1 = "jti_1"
-    jti_2 = "jti_2"
+    user_id = "1"
+    first = await start_refresh_session(user_id)
+    second = jwt_decode(await start_refresh_session(user_id))
 
-    mock_jwt_decode.return_value = type(
-        "Payload",
-        (),
-        {
-            "sub": user_id,
-            "jti": None,
-        },
-    )()
+    await customer_logout_usecase.from_all_devices(first)
 
-    await jwt_refresh_session.create(
-        user_id=user_id,
-        jti=jti_1,
-        ttl=jwt_refresh_session_time_conf(),
-    )
-    await jwt_refresh_session.create(
-        user_id=user_id,
-        jti=jti_2,
-        ttl=jwt_refresh_session_time_conf(),
-    )
-
-    assert await jwt_refresh_session.is_exists(jti_1)
-    assert await jwt_refresh_session.is_exists(jti_2)
-
-    await customer_logout_usecase.from_all_devices("refresh_token")
-
-    assert not await jwt_refresh_session.is_exists(jti_1)
-    assert not await jwt_refresh_session.is_exists(jti_2)
+    assert await current_refresh_jti(jwt_decode(first)) is None
+    assert await current_refresh_jti(second) is None

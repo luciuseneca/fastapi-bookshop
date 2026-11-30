@@ -9,7 +9,7 @@ from app.core.config.user.test.dto import user_google_test_conf
 async def test_google_auth_create_new_customer(
     customer_google_authorization_usecase,
     customer_repository,
-    jwt_refresh_session,
+    current_refresh_jti,
     customer_google_reqt,
 ):
     refresh_token = await customer_google_authorization_usecase.authorize(customer_google_reqt)
@@ -23,25 +23,23 @@ async def test_google_auth_create_new_customer(
     assert user.oauth_id == customer_google_reqt.oauth_id
     assert payload.sub == str(user.id)
 
-    refresh_session_exists = await jwt_refresh_session.is_exists(payload.jti)
-
-    assert refresh_session_exists is True
+    assert payload.session_id
+    assert await current_refresh_jti(payload) == payload.jti
 
 
 @pytest.mark.asyncio
 async def test_google_auth_existing_google_customer_success(
     customer_google_authorization_usecase,
     google_customer_db,
-    jwt_refresh_session,
+    current_refresh_jti,
     customer_google_reqt,
 ):
     refresh_token = await customer_google_authorization_usecase.authorize(customer_google_reqt)
 
     payload = jwt_decode(refresh_token)
 
-    session_exists = await jwt_refresh_session.is_exists(payload.jti)
-
-    assert session_exists is True
+    assert payload.session_id
+    assert await current_refresh_jti(payload) == payload.jti
 
 
 @pytest.mark.asyncio

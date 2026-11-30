@@ -20,7 +20,7 @@ async def test_customer_register_confirm_success(
     customer_repository,
     pending_customer_db,
     otp_auth_session,
-    jwt_refresh_session,
+    current_refresh_jti,
     clean_redis,
 ):
     otp = OtpDTO(
@@ -51,8 +51,8 @@ async def test_customer_register_confirm_success(
 
     payload = jwt_decode(tokens.refresh_token)
 
-    refresh_exists = await jwt_refresh_session.is_exists(payload.jti)
-    assert refresh_exists is True
+    assert payload.session_id
+    assert await current_refresh_jti(payload) == payload.jti
 
 
 @pytest.mark.asyncio

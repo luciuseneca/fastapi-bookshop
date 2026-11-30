@@ -125,17 +125,18 @@
 
     /* разбор text/event-stream из fetch-стрима */
     async function streamChat(message, onEvent, _retry = true) {
+        const token = getToken();
         const res = await fetch(`${API}/agent/chat`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
-                "Authorization": `Bearer ${getToken()}`,
+                "Authorization": `Bearer ${token}`,
             },
             credentials: "include",
             body: JSON.stringify({ message }),
         });
 
-        if (res.status === 401 && _retry && await refreshAccessToken()) {
+        if (res.status === 401 && _retry && await refreshAccessToken(token)) {
             return streamChat(message, onEvent, false);
         }
 

@@ -46,7 +46,7 @@ async def test_signup_schedules_interests_once_and_returning_email_login_preserv
 
 
 @pytest.mark.asyncio
-async def test_google_schedules_interests_for_new_account_only(monkeypatch):
+async def test_google_schedules_interests_for_new_account_only():
     google_user = CustomerOauthREQT(
         email="google-reader@example.org", oauth_id="google-account", username="google-reader",
     )
@@ -58,9 +58,10 @@ async def test_google_schedules_interests_for_new_account_only(monkeypatch):
         return user
 
     repository.save.side_effect = save
-    monkeypatch.setattr(google_authorization, "jwt_decode", Mock())
+    jwt_generator = Mock()
+    jwt_refresh_session = AsyncMock()
     use_case = google_authorization.CustomerGoogleAuthorizationUC(
-        AsyncMock(), repository, Mock(), AsyncMock(),
+        AsyncMock(), repository, jwt_generator, jwt_refresh_session,
     )
 
     await use_case.authorize(google_user)
@@ -72,6 +73,11 @@ async def test_google_schedules_interests_for_new_account_only(monkeypatch):
     await use_case.authorize(google_user)
     assert not user.interests_onboarding_pending
     repository.save.assert_awaited_once()
+    issued = [entry.kwargs["token_data"] for entry in jwt_generator.refresh_token.call_args_list]
+    saved = [entry.kwargs for entry in jwt_refresh_session.create.await_args_list]
+    assert [data.session_id for data in issued] == [session["session_id"] for session in saved]
+    assert [data.jti for data in issued] == [session["jti"] for session in saved]
+    assert issued[0].session_id != issued[1].session_id
 
 
 @pytest.mark.asyncio
