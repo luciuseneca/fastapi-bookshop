@@ -20,7 +20,7 @@ from app.core.config.user.test.dto import (
     user_github_test_conf,
 )
 from app.user.services.infrastructure.customer.check_password import user_hash_password
-from app.user.db.postgres.models import UserModel
+from app.user.db.postgres.models import UserModel, UserStatusENUM
 
 # product
 @pytest_asyncio.fixture
@@ -108,7 +108,7 @@ async def customer_db(db_session):
         email=user_test_conf.email,
         username=user_test_conf.username,
         password=user_hash_password(user_test_conf.password),
-        is_active=user_test_conf.is_active,
+        status=user_test_conf.status,
         oauth_provider=None,
         oauth_id=None,
     )
@@ -121,12 +121,12 @@ async def customer_db(db_session):
 
 
 @pytest_asyncio.fixture
-async def inactive_customer_db(db_session):
+async def pending_customer_db(db_session):
     user = UserModel(
         email=user_test_conf.email,
         username=user_test_conf.username,
         password=user_hash_password(user_test_conf.password),
-        is_active=False,
+        status=UserStatusENUM.PENDING_VERIFICATION,
         oauth_provider=None,
         oauth_id=None,
     )
@@ -144,7 +144,7 @@ async def google_customer_db(db_session):
         email=user_google_test_conf.email,
         username=user_google_test_conf.username,
         password=None,
-        is_active=user_google_test_conf.is_active,
+        status=user_google_test_conf.status,
         oauth_provider=user_google_test_conf.oauth_provider,
         oauth_id=user_google_test_conf.oauth_id,
     )
@@ -162,7 +162,7 @@ async def github_customer_db(db_session):
         email=user_github_test_conf.email,
         username=user_github_test_conf.username,
         password=None,
-        is_active=user_github_test_conf.is_active,
+        status=user_github_test_conf.status,
         oauth_provider=user_github_test_conf.oauth_provider,
         oauth_id=user_github_test_conf.oauth_id,
     )

@@ -1,3 +1,4 @@
+from app.user.db.postgres.models import UserStatusENUM
 from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.pair import JWTTokensDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
@@ -28,7 +29,7 @@ class ManagerLoginUC:
     async def execute(self, login_data: ManagerLoginREQT) -> JWTTokensDTO:
         manager = await self.manager_repository.get_by_email(email=login_data.email)
 
-        if manager is None or not manager.is_active or not manager.password:
+        if manager is None or manager.status != UserStatusENUM.ACTIVE or not manager.password:
             raise CustomerInvalidCredentialsERR()
 
         try:

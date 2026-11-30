@@ -1,4 +1,4 @@
-from enum import Enum as PyEnum
+from enum import Enum as PyEnum, StrEnum
 from app.core.db.models.base import Base
 from app.core.db.models.mixins import IDMixin, TimestampMixin
 from sqlalchemy.orm import (
@@ -21,15 +21,22 @@ class OAuthProviderENUM(str, PyEnum):
     GITHUB = "github"
 
 
+class UserStatusENUM(StrEnum):
+    PENDING_VERIFICATION = "pending_verification"
+    ACTIVE = "active"
+    DISABLED = "disabled"
+
+
 class UserModel(Base, IDMixin, TimestampMixin):
     __tablename__ = "users"
 
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     username: Mapped[str] = mapped_column(String(150), unique=True, index=True)
     password: Mapped[str | None] = mapped_column(String(255))
-    is_active: Mapped[bool] = mapped_column(
-        Boolean,
-        default=True,
+    status: Mapped[UserStatusENUM] = mapped_column(
+        pg_enum(UserStatusENUM, name="user_status_enum"),
+        default=UserStatusENUM.ACTIVE,
+        nullable=False,
     )
     interests_onboarding_pending: Mapped[bool] = mapped_column(
         Boolean,

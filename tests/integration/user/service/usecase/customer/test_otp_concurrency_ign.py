@@ -12,6 +12,7 @@ from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchem
 from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.jwt.pair import JWTTokensDTO
+from app.user.db.postgres.models import UserStatusENUM
 from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.otp import (
@@ -202,5 +203,5 @@ async def test_registration_confirmation_serializes_with_new_registration(
         assert isinstance(results[1], CustomerAlreadyExistsERR)
         queue.assert_awaited_once()
         user = await next_repo.get_by_email(request.email)
-        assert user.is_active
+        assert user.status == UserStatusENUM.ACTIVE
         assert user.username == request.username

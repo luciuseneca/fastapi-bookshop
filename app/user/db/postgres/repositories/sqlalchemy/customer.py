@@ -4,7 +4,7 @@ from typing import Optional
 from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
-from app.user.db.postgres.models import UserModel, UserRoleENUM
+from app.user.db.postgres.models import UserModel, UserRoleENUM, UserStatusENUM
 
 class CustomerSQLAlchemyREPO(BaseSQLAlchemyREPO[UserModel]):
     def __init__(self, session: AsyncSession):
@@ -18,21 +18,16 @@ class CustomerSQLAlchemyREPO(BaseSQLAlchemyREPO[UserModel]):
         lock_id = int.from_bytes(digest[:8], byteorder="big", signed=True)
         await self.session.execute(select(func.pg_advisory_xact_lock(cast(lock_id, BigInteger))))
 
-    async def get_by_email_and_inactive(self, email: str) -> Optional[UserModel]:
-        stmt = select(self.model).where(
-            func.lower(self.model.email) == email.lower(),
-            self.model.is_active.is_(False),
-            self.model.role == UserRoleENUM.CUSTOMER
-        )
-
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def get_by_email(self, email: str) -> Optional[UserModel]:
+    async def get_by_email(
+        self, email: str, *, for_update: bool = False,
+    ) -> Optional[UserModel]:
         stmt = select(self.model).where(
             func.lower(self.model.email) == email.lower(),
             self.model.role == UserRoleENUM.CUSTOMER
         )
+
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
 
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
@@ -40,7 +35,7 @@ class CustomerSQLAlchemyREPO(BaseSQLAlchemyREPO[UserModel]):
     async def get_by_email_and_active(self, email: str) -> Optional[UserModel]:
         stmt = select(self.model).where(
             func.lower(self.model.email) == email.lower(),
-            self.model.is_active.is_(True),
+            self.model.status == UserStatusENUM.ACTIVE,
             self.model.role == UserRoleENUM.CUSTOMER
         )
 

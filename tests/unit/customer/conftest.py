@@ -15,7 +15,6 @@ def fake_customer_repository() -> CustomerSQLAlchemyREPO:
 
     fake.get_by_email_and_active = AsyncMock()
     fake.get_by_email = AsyncMock()
-    fake.get_by_email_and_inactive = AsyncMock()
 
     return fake
 
@@ -34,7 +33,7 @@ def fake_customer():
     user = MagicMock()
     user.email = user_test_conf.email
     user.password = user_test_conf.password
-    user.is_active = user_test_conf.is_active
+    user.status = user_test_conf.status
     user.role = UserRoleENUM.CUSTOMER
     user.oauth_provider = None
 

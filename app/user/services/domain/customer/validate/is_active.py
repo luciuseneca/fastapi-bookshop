@@ -1,8 +1,4 @@
-from app.user.db.postgres.models import UserModel
+from app.user.db.postgres.models import UserModel, UserStatusENUM
 
 def is_customer_active(user: UserModel) -> bool:
-    return user.is_active
-
-
-def is_customer_not_active(user: UserModel) -> bool:
-    return not user.is_active
+    return user.status == UserStatusENUM.ACTIVE

@@ -5,7 +5,6 @@ from app.user.dto.jwt.pair import JWTTokensDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.customer.exists import CustomerNotFoundERR
 from app.user.services.domain.customer.validate.exists import is_customer_not_found
-from app.user.services.domain.customer.validate.is_active import is_customer_active
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
 from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.core.config.base import Settings
@@ -56,8 +55,8 @@ class CustomerAuthorizationUC:
             await self.otp_auth_session.verify_and_consume(
                 user_data.session_id, owner, purpose, user_data.otp,
             )
-            user = await self.user_repository.get_by_email(email=owner)
-            if is_customer_not_found(user) or is_customer_active(user):
+            user = await self.user_repository.get_by_email(email=owner, for_update=True)
+            if is_customer_not_found(user):
                 raise CustomerNotFoundERR()
 
             customer_make_active(user)

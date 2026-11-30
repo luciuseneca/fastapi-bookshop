@@ -1,4 +1,4 @@
-from app.user.db.postgres.models import UserRoleENUM, OAuthProviderENUM
+from app.user.db.postgres.models import OAuthProviderENUM, UserRoleENUM, UserStatusENUM
 
 class UserRoleFilterAdmin:
     title = "User Role"
@@ -30,5 +30,22 @@ class OauthProviderFilterAdmin:
     async def get_filtered_query(self, stmt, value, model):
         if value:
             stmt = stmt.where(model.oauth_provider == value)
+
+        return stmt
+
+
+class UserStatusFilterAdmin:
+    title = "User Status"
+    parameter_name = "status"
+
+    def lookups(self, request, model, run_query) -> list[tuple[str, str]]:
+        return [
+            (status.value, status.value.replace("_", " ").capitalize())
+            for status in UserStatusENUM
+        ]
+
+    async def get_filtered_query(self, stmt, value, model):
+        if value in UserStatusENUM:
+            stmt = stmt.where(model.status == UserStatusENUM(value))
 
         return stmt

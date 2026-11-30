@@ -1,9 +1,10 @@
 from datetime import datetime
+from fastapi import Request
 from sqladmin import ModelView
-from sqladmin.filters import BooleanFilter, OperationColumnFilter
-from app.admin.user.filters import UserRoleFilterAdmin, OauthProviderFilterAdmin
+from sqladmin.filters import OperationColumnFilter
+from app.admin.user.filters import OauthProviderFilterAdmin, UserRoleFilterAdmin, UserStatusFilterAdmin
 from app.admin.column_type_formatters import datetime_format
-from app.user.db.postgres.models import UserModel
+from app.user.db.postgres.models import UserModel, UserStatusENUM
 
 class UserAdmin(ModelView, model=UserModel):
     """Manage user accounts in the admin interface.
@@ -19,7 +20,7 @@ class UserAdmin(ModelView, model=UserModel):
     admin_ignored_fields = {"interests_onboarding_pending"}
 
     column_labels = {
-        UserModel.is_active: "is active",
+        UserModel.status: "status",
         UserModel.role: "role",
         UserModel.created_at: "created at",
         UserModel.updated_at: "updated at"
@@ -34,7 +35,7 @@ class UserAdmin(ModelView, model=UserModel):
         UserModel.email,
         UserModel.username,
         UserModel.oauth_provider,
-        UserModel.is_active,
+        UserModel.status,
         UserModel.role,
         UserModel.created_at,
         UserModel.updated_at,
@@ -47,7 +48,7 @@ class UserAdmin(ModelView, model=UserModel):
     column_filters = [
         OauthProviderFilterAdmin(),
         UserRoleFilterAdmin(),
-        BooleanFilter(UserModel.is_active),
+        UserStatusFilterAdmin(),
         OperationColumnFilter(UserModel.email),
     ]
     
@@ -59,7 +60,7 @@ class UserAdmin(ModelView, model=UserModel):
         UserModel.id,
         UserModel.email,
         UserModel.username,
-        UserModel.is_active,
+        UserModel.status,
         UserModel.role,
         UserModel.oauth_provider,
         UserModel.oauth_id,
@@ -73,9 +74,16 @@ class UserAdmin(ModelView, model=UserModel):
         UserModel.username,
         UserModel.password,
         UserModel.role,
-        UserModel.is_active,
+        UserModel.status,
         UserModel.reviews
     ]
+    form_args = {
+        "status": {
+            "coerce": str,
+            "default": UserStatusENUM.ACTIVE.value,
+            "description": "Existing accounts can only be disabled here.",
+        },
+    }
     form_ajax_refs = {
         "reviews": {
             "fields": ("id",),
@@ -88,10 +96,26 @@ class UserAdmin(ModelView, model=UserModel):
         "username",
         "password",
         "role",
-        "is_active",
+        "status",
     ]
     form_edit_rules = [
         "username",
         "role",
-        "is_active",
+        "status",
     ]
+
+    async def on_model_change(
+        self, data: dict, model: UserModel, is_created: bool, request: Request,
+    ) -> None:
+        if "status" not in data:
+            return
+
+        status = UserStatusENUM(data["status"])
+        if is_created:
+            if status == UserStatusENUM.PENDING_VERIFICATION:
+                raise ValueError("Pending accounts must start with email registration.")
+        elif status == model.status:
+            # Avoid writing a status from the form when only other fields changed.
+            data.pop("status")
+        elif status != UserStatusENUM.DISABLED:
+            raise ValueError("Existing accounts can only be disabled here.")

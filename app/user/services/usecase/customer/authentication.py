@@ -7,14 +7,13 @@ from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchem
 from app.shared.service.infrastructure.base import is_exists
 from app.user.api.requests.customer.login import CustomerLoginREQT
 from app.user.api.requests.customer.register import CustomerRegisterREQT
-from app.user.db.postgres.models import UserModel, UserRoleENUM
+from app.user.db.postgres.models import UserModel, UserRoleENUM, UserStatusENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.customer.invalid_creds import CustomerInvalidCredentialsERR
 from app.user.services.domain.customer.update_creds import customer_update_credentials
 from app.user.services.domain.customer.validate.exists import is_customer_found, is_customer_not_found
-from app.user.services.domain.customer.validate.is_active import is_customer_active
 from app.user.services.domain.customer.validate.is_google import is_google_customer
 from app.user.services.infrastructure.customer.check_password import user_check_password, user_hash_password
 from app.user.services.infrastructure.otp.auth_session import OtpAuthSession, otp_generate_session_id
@@ -60,8 +59,13 @@ class CustomerAuthenticationUC:
         try:
             async with self._transaction:
                 await self.user_repository.lock_registration(user_data.email)
-                user = await self.user_repository.get_by_email(email=user_data.email)
-                if is_customer_found(user) and is_customer_active(user):
+                user = await self.user_repository.get_by_email(
+                    email=user_data.email, for_update=True,
+                )
+                if (
+                    is_customer_found(user)
+                    and user.status != UserStatusENUM.PENDING_VERIFICATION
+                ):
                     raise CustomerAlreadyExistsERR()
 
                 otp = await self._create_otp(user_data.email, OtpPurpose.REGISTER)
@@ -72,7 +76,7 @@ class CustomerAuthenticationUC:
                         username=user_data.username,
                         password=hashed_password,
                         role=UserRoleENUM.CUSTOMER,
-                        is_active=False,
+                        status=UserStatusENUM.PENDING_VERIFICATION,
                     )
                 else:
                     customer_update_credentials(

@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.core.config.base import get_settings
 from app.core.db.postgres import db_helper
 from app.user.services.infrastructure.customer.check_password import user_check_password
-from app.user.db.postgres.models import UserModel, UserRoleENUM
+from app.user.db.postgres.models import UserModel, UserRoleENUM, UserStatusENUM
 
 class AdminAuth(AuthenticationBackend):
     async def login(self, request: Request) -> bool:
@@ -21,7 +21,7 @@ class AdminAuth(AuthenticationBackend):
 
             if not user:
                 return False
-            if not user.is_active:
+            if user.status != UserStatusENUM.ACTIVE:
                 return False
             if user.role != UserRoleENUM.ADMIN:
                 return False
@@ -55,7 +55,7 @@ class AdminAuth(AuthenticationBackend):
 
             if not user:
                 return False
-            if not user.is_active:
+            if user.status != UserStatusENUM.ACTIVE:
                 return False
             if user.role != UserRoleENUM.ADMIN:
                 return False

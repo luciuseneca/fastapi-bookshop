@@ -1,13 +1,13 @@
 from dataclasses import dataclass
 
-from app.user.db.postgres.models import OAuthProviderENUM
+from app.user.db.postgres.models import OAuthProviderENUM, UserStatusENUM
 
 @dataclass(frozen=True, slots=True)
 class CustomerTestConf:
     email: str = "test@example.com"
     username: str = "Test"
     password: str = "Hashedpassword12345&"
-    is_active: bool = True
+    status: UserStatusENUM = UserStatusENUM.ACTIVE
 
 user_test_conf = CustomerTestConf()
 
@@ -19,7 +19,7 @@ class CustomerGoogleTestConf:
     password: str | None = None
     oauth_provider: OAuthProviderENUM = OAuthProviderENUM.GOOGLE
     oauth_id: str = "google-test-oauth-id-123"
-    is_active: bool = True
+    status: UserStatusENUM = UserStatusENUM.ACTIVE
 
 user_google_test_conf = CustomerGoogleTestConf()
 
@@ -31,6 +31,6 @@ class CustomerGithubTestConf:
     password: str | None = None
     oauth_provider: OAuthProviderENUM = OAuthProviderENUM.GITHUB
     oauth_id: str = "github-test-oauth-id-123"
-    is_active: bool = True
+    status: UserStatusENUM = UserStatusENUM.ACTIVE
 
 user_github_test_conf = CustomerGithubTestConf()

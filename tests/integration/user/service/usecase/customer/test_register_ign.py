@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 from app.user.api.requests.customer.register import CustomerRegisterREQT
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.otp.expire import OtpNotExpiredERR
+from app.user.db.postgres.models import UserStatusENUM
 from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.base import get_settings
@@ -34,7 +35,7 @@ async def test_customer_register_success(
     assert user is not None
     assert user.email == customer_register_reqt.email
     assert user.username == customer_register_reqt.username
-    assert user.is_active is False
+    assert user.status == UserStatusENUM.PENDING_VERIFICATION
     assert user_check_password(customer_register_reqt.password, user.password)
 
     mock_send_email.assert_called_once()
@@ -94,7 +95,7 @@ async def test_customer_register_update_credentials(
     mock_send_email,
     customer_authentication_usecase,
     customer_repository,
-    inactive_customer_db,
+    pending_customer_db,
     clean_redis,
 ):
     user_data = CustomerRegisterREQT(
@@ -113,8 +114,8 @@ async def test_customer_register_update_credentials(
 
     assert user_check_password(user_data.password, user.password)
     assert user.username == user_data.username
-    assert user.is_active is False
-    assert user.id == inactive_customer_db.id
+    assert user.status == UserStatusENUM.PENDING_VERIFICATION
+    assert user.id == pending_customer_db.id
 
 @pytest.mark.asyncio
 async def test_registration_releases_otp_after_database_error(
@@ -135,3 +136,36 @@ async def test_registration_releases_otp_after_database_error(
     assert await otp_auth_session.get_by_owner(customer_register_reqt.email, OtpPurpose.REGISTER) is None
     assert await customer_authentication_usecase.register(customer_register_reqt)
     queue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_disabled_customer_cannot_register_again(
+    customer_authentication_usecase,
+    customer_repository,
+    customer_db,
+    db_session,
+    otp_auth_session,
+    monkeypatch,
+):
+    customer_db.status = UserStatusENUM.DISABLED
+    await db_session.flush()
+    original_username, original_password = customer_db.username, customer_db.password
+    queue = AsyncMock()
+    monkeypatch.setattr(
+        "app.user.services.usecase.customer.authentication.send_otp_email.kiq", queue,
+    )
+    request = CustomerRegisterREQT(
+        email=customer_db.email,
+        username="Updated reader",
+        password="Newpassword1243$",
+    )
+
+    with pytest.raises(CustomerAlreadyExistsERR):
+        await customer_authentication_usecase.register(request)
+
+    await db_session.refresh(customer_db)
+    assert customer_db.status == UserStatusENUM.DISABLED
+    assert (customer_db.username, customer_db.password) == (original_username, original_password)
+    assert await customer_repository.get_by_email_and_active(request.email) is None
+    assert await otp_auth_session.get_by_owner(request.email, OtpPurpose.REGISTER) is None
+    queue.assert_not_awaited()

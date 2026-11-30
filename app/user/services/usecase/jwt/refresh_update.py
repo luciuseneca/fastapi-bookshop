@@ -1,3 +1,4 @@
+from app.user.db.postgres.models import UserStatusENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
@@ -40,7 +41,7 @@ class JwtRefreshTokenUpdateUC:
         # чтобы менеджер не терял роль, а деактивированный аккаунт — не продлевался
         user = await self.user_repository.get_by_id(int(user_id))
 
-        if user is None or not user.is_active:
+        if user is None or user.status != UserStatusENUM.ACTIVE:
             await self.jwt_refresh_session.remove_all_user_sessions(user_id)
             raise JwtInvalidERR()
 
