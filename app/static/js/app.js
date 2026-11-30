@@ -168,12 +168,18 @@ async function requireAuth() {
 }
 
 async function logout(everywhere = false) {
-    await withRefreshCookieLock(async () => {
-        try {
+    try {
+        await withRefreshCookieLock(async () => {
             await apiFetch(`/users/logout${everywhere ? "/all" : ""}`, { method: "POST" }, false);
-        } catch { /* уже разлогинен */ }
-        clearToken();
-    });
+            clearToken();
+        });
+    } catch (error) {
+        const message = error instanceof ApiError
+            ? "Сервер не подтвердил выход. Попробуйте ещё раз."
+            : "Ответ от сервера не получен. Проверьте подключение и повторите выход.";
+        toast(message, "error");
+        return;
+    }
     location.href = "/";
 }
 

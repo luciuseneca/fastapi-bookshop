@@ -14,10 +14,9 @@ from app.user.exception.jwt.forbidden import JwtRoleForbiddenERR
 from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.core.config.user.jwt.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from app.user.services.infrastructure.jwt.validate.is_valid_access import is_valid_jwt_access_token
-from app.core.config.base import get_settings
+from app.core.config.user.jwt.httponly_cookie import JWT_REFRESH_COOKIE_CONF
 from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_CUSTOMER
 from app.core.config.shared.api.auth_headers import AUTHORIZATION_BEARER_FIELD_CONF, AUTHORIZATION_REQUEST_FIELD_CONF
-from app.user.services.infrastructure.jwt.decode import jwt_decode_refresh
 
 security = HTTPBearer(auto_error=False)
 
@@ -116,15 +115,5 @@ def csrf_protect(request: Request) -> None:
         raise CsrfTokenInvalidERR()
 
 
-def get_jwt_refresh_cookie(request: Request) -> str:
-    settings = get_settings()
-
-    refresh_token = request.cookies.get(
-        settings.jwt.refresh_token_field
-    )
-
-    if not refresh_token:
-        raise JwtInvalidERR()
-
-    jwt_decode_refresh(refresh_token)
-    return refresh_token
+def get_jwt_refresh_cookie(request: Request) -> str | None:
+    return request.cookies.get(JWT_REFRESH_COOKIE_CONF["key"])

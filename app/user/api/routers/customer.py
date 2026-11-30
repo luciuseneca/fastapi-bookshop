@@ -2,6 +2,7 @@ from dishka import FromDishka
 from fastapi import (
     APIRouter,
     Depends,
+    Request,
     Response,
     status,
 )
@@ -15,6 +16,7 @@ from app.user.api.requests.customer.register import CustomerRegisterREQT
 from dishka.integrations.fastapi import inject
 from app.user.db.qdrant.collections.customer_reco_profile import CustomerRecoProfileQdrantCollection
 from app.user.dto.customer.interests import CustomerInterestsDTO
+from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.user.services.usecase.customer.authentication import CustomerAuthenticationUC
 from app.user.services.usecase.customer.authorization import CustomerAuthorizationUC
 from app.user.services.usecase.customer.interests import CustomerInterestsUC
@@ -150,14 +152,19 @@ async def customer_register_confirm_router(
 )
 @inject
 async def customer_logout_router(
-    response: Response,
+    request: Request,
     user_logout: FromDishka[CustomerLogoutUC],
-    refresh_token: str = Depends(get_jwt_refresh_cookie),
-    _: None = Depends(csrf_protect),
-):
+    refresh_token: str | None = Depends(get_jwt_refresh_cookie),
+) -> Response:
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    if refresh_token is None:
+        return response
+
+    csrf_protect(request)
     await user_logout.from_device(refresh_token)
 
     clear_auth_cookies(response)
+    return response
 
 
 @customer_router.post(
@@ -168,14 +175,18 @@ async def customer_logout_router(
 )
 @inject
 async def customer_logout_all_sessions_router(
-    response: Response,
     user_logout: FromDishka[CustomerLogoutUC],
-    refresh_token: str = Depends(get_jwt_refresh_cookie),
+    refresh_token: str | None = Depends(get_jwt_refresh_cookie),
     _: None = Depends(csrf_protect),
-):
+) -> Response:
+    if not refresh_token:
+        raise JwtInvalidERR()
+
     await user_logout.from_all_devices(refresh_token)
 
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
     clear_auth_cookies(response)
+    return response
 
 
 @customer_router.post("/qdrant/init/collection")
