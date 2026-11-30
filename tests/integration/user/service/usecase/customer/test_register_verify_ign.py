@@ -3,7 +3,7 @@ from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT
 from app.user.exception.otp.expire import OtpExpiredERR
 from app.user.exception.otp.invalid import OtpInvalidERR
 from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
-from app.user.dto.otp.base import OtpDTO
+from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.exception.customer.exists import CustomerNotFoundERR
 from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.core.config.base import get_settings
@@ -14,6 +14,7 @@ settings = get_settings()
 @pytest.mark.asyncio
 async def test_customer_register_confirm_success(
     customer_authorization_usecase,
+    customer_repository,
     inactive_customer_db,
     otp_auth_session,
     jwt_refresh_session,
@@ -21,6 +22,7 @@ async def test_customer_register_confirm_success(
 ):
     otp = OtpDTO(
         owner=inactive_customer_db.email,
+        purpose=OtpPurpose.REGISTER,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -37,9 +39,7 @@ async def test_customer_register_confirm_success(
     assert tokens.access_token
     assert tokens.refresh_token
 
-    updated_user = await customer_authorization_usecase.customer_repository.get_by_email(
-        inactive_customer_db.email
-    )
+    updated_user = await customer_repository.get_by_email(inactive_customer_db.email)
 
     assert updated_user.is_active is True
 
@@ -61,6 +61,7 @@ async def test_customer_register_confirm_invalid_code(
 ):
     otp = OtpDTO(
         owner=inactive_customer_db.email,
+        purpose=OtpPurpose.REGISTER,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -97,6 +98,7 @@ async def test_customer_register_confirm_customer_not_found(
 ):
     otp = OtpDTO(
         owner="unavailable@email.com",
+        purpose=OtpPurpose.REGISTER,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -121,6 +123,7 @@ async def test_customer_register_confirm_customer_already_active(
 ):
     otp = OtpDTO(
         owner=customer_db.email,
+        purpose=OtpPurpose.REGISTER,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,

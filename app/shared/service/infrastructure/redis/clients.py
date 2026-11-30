@@ -75,6 +75,9 @@ class RedisHashClient(BaseRedisClient):
     async def hget(self, key: str, field: str):
         return await self.redis.hget(key, field)
 
+    async def hmget(self, key: str, *fields: str) -> List[Any]:
+        return await self.redis.hmget(key, fields)
+
     async def hgetall(self, key: str):
         return await self.redis.hgetall(key)
 
@@ -124,9 +127,13 @@ class RedisKeyClient(BaseRedisClient):
 
 class RedisClient:
     def __init__(self, redis: redis.Redis):
+        self._redis = redis
         self.string = RedisStringClient(redis)
         self.set = RedisSetClient(redis)
         self.sorted_set = RedisSortedSetClient(redis)
         self.hash = RedisHashClient(redis)
         self.list = RedisListClient(redis)
         self.key = RedisKeyClient(redis)
+
+    async def eval(self, script: str, keys: list[str], args: list[str | int]) -> Any:
+        return await self._redis.eval(script, len(keys), *keys, *args)

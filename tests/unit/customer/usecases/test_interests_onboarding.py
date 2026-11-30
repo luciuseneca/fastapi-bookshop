@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from uuid import uuid4
 
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT
 from app.user.api.requests.customer.google_oauth import CustomerOauthREQT
 from app.user.db.postgres.models import UserModel
-from app.user.dto.otp.base import OtpDTO
+from app.user.dto.otp.base import OtpPurpose
 from app.user.services.usecase.customer.authorization import CustomerAuthorizationUC
 from app.user.services.usecase.ouath import google_authorization
 
@@ -17,26 +17,30 @@ async def test_signup_schedules_interests_once_and_returning_email_login_preserv
         id=1, email="reader@example.org", username="reader", is_active=False,
         interests_onboarding_pending=False,
     )
-    otp = OtpDTO(owner=user.email, code="123456", ttl=60, session_id=uuid4())
     repository = AsyncMock()
     repository.get_by_email.return_value = user
     repository.get_by_email_and_active.return_value = user
     otp_auth_session = AsyncMock()
-    otp_auth_session.get.return_value = otp
+    otp_auth_session.get_owner.return_value = user.email
     use_case = CustomerAuthorizationUC(
         AsyncMock(), repository, otp_auth_session, AsyncMock(), Mock(), Mock(),
     )
     monkeypatch.setattr(use_case, "_jwt_tokens", AsyncMock())
-    request = CustomerAuthConfirmREQT(session_id=otp.session_id, otp=otp.code)
+    register_request = CustomerAuthConfirmREQT(session_id=uuid4(), otp="123456")
+    login_request = CustomerAuthConfirmREQT(session_id=uuid4(), otp="654321")
 
-    await use_case.register_confirm(request)
+    await use_case.register_confirm(register_request)
     repository.save.assert_awaited_once_with(user)
     assert user.is_active
     assert user.interests_onboarding_pending
 
     user.interests_onboarding_pending = False
-    await use_case.login_confirm(request)
+    await use_case.login_confirm(login_request)
     assert not user.interests_onboarding_pending
+    otp_auth_session.verify_and_consume.assert_has_awaits([
+        call(register_request.session_id, user.email, OtpPurpose.REGISTER, register_request.otp),
+        call(login_request.session_id, user.email, OtpPurpose.LOGIN, login_request.otp),
+    ])
 
 
 @pytest.mark.asyncio

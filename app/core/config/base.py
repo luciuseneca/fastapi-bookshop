@@ -1,7 +1,7 @@
 from functools import lru_cache
 import os
 from pathlib import Path
-from pydantic import BaseModel, PostgresDsn
+from pydantic import BaseModel, PositiveInt, PostgresDsn
 from pydantic_settings import (
     BaseSettings,
     SettingsConfigDict
@@ -47,9 +47,12 @@ class AuthSettings(BaseModel):
 
 
 class OtpSettings(BaseModel):
-    ttl: int
+    ttl: PositiveInt
     key: str
-    length: int
+    length: PositiveInt
+    issue_limit: PositiveInt = 3
+    issue_window_seconds: PositiveInt = 900
+    max_attempts: PositiveInt = 5
 
 
 class RabbitMQSettings(BaseModel):

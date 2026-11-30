@@ -67,6 +67,7 @@ async def db_session(engine, setup_db):
         session = AsyncSession(
             bind=conn,
             expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
         )
 
         try:

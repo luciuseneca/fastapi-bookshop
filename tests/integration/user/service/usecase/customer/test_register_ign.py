@@ -1,10 +1,10 @@
 import pytest
 import uuid
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from app.user.api.requests.customer.register import CustomerRegisterREQT
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.otp.expire import OtpNotExpiredERR
-from app.user.dto.otp.base import OtpDTO
+from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.base import get_settings
 from app.user.services.infrastructure.customer.check_password import user_check_password
@@ -45,7 +45,7 @@ async def test_customer_register_success(
     assert len(otp_code) == settings.otp.length
 
     otp = await otp_auth_session.get_by_owner(
-        owner=customer_register_reqt.email
+        owner=customer_register_reqt.email, purpose=OtpPurpose.REGISTER,
     )
     assert otp is not None
     assert otp.owner == customer_register_reqt.email
@@ -75,6 +75,7 @@ async def test_customer_register_otp_not_expired(
     await otp_auth_session.create(
         OtpDTO(
             owner=customer_register_reqt.email,
+            purpose=OtpPurpose.REGISTER,
             code=otp_test_conf.code,
             session_id=otp_generate_session_id(),
             ttl=otp_test_conf.ttl,
@@ -114,3 +115,23 @@ async def test_customer_register_update_credentials(
     assert user.username == user_data.username
     assert user.is_active is False
     assert user.id == inactive_customer_db.id
+
+@pytest.mark.asyncio
+async def test_registration_releases_otp_after_database_error(
+    customer_authentication_usecase, customer_register_reqt, customer_repository,
+    otp_auth_session, monkeypatch,
+):
+    queue = AsyncMock()
+    monkeypatch.setattr(
+        "app.user.services.usecase.customer.authentication.send_otp_email.kiq", queue,
+    )
+    fail_save = AsyncMock(side_effect=RuntimeError("database unavailable"))
+    with monkeypatch.context() as context:
+        context.setattr(customer_repository, "save", fail_save)
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await customer_authentication_usecase.register(customer_register_reqt)
+
+    queue.assert_not_awaited()
+    assert await otp_auth_session.get_by_owner(customer_register_reqt.email, OtpPurpose.REGISTER) is None
+    assert await customer_authentication_usecase.register(customer_register_reqt)
+    queue.assert_awaited_once()

@@ -5,7 +5,6 @@ from unittest.mock import (
     Mock,
 )
 from app.core.config.user.test.dto import user_test_conf
-from app.core.config.user.otp.test.dto import otp_test_conf
 from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.user.db.postgres.models import UserRoleENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
@@ -25,7 +24,6 @@ def fake_customer_repository() -> CustomerSQLAlchemyREPO:
 def fake_otp_repository() -> OtpAuthSession:
     fake = Mock(spec=OtpAuthSession)
 
-    fake.get_by_owner = AsyncMock()
     fake.create = AsyncMock()
 
     return fake
@@ -41,13 +39,3 @@ def fake_customer():
     user.oauth_provider = None
 
     return user
-
-
-@pytest.fixture
-def fake_otp():
-    otp = MagicMock()
-    otp.owner = user_test_conf.email
-    otp.code = otp_test_conf.code
-    otp.ttl = otp_test_conf.ttl
-    
-    return otp

@@ -5,7 +5,7 @@ from app.user.exception.customer.invalid_creds import CustomerInvalidCredentials
 from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.user.test.dto import user_test_conf
 from app.core.config.user.otp.test.dto import otp_test_conf
-from app.user.dto.otp.base import OtpDTO
+from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.core.config.base import get_settings
 
 settings = get_settings()
@@ -34,7 +34,7 @@ async def test_customer_login_success(
     assert len(otp_code) == settings.otp.length
 
     otp = await otp_auth_session.get_by_owner(
-        owner=customer_login_reqt.email
+        owner=customer_login_reqt.email, purpose=OtpPurpose.LOGIN,
     )
     assert otp is not None
     assert otp.owner == customer_login_reqt.email
@@ -68,6 +68,7 @@ async def test_customer_login_otp_not_expired(
     await otp_auth_session.create(
         OtpDTO(
             owner=customer_login_reqt.email,
+            purpose=OtpPurpose.LOGIN,
             code=otp_test_conf.code,
             session_id=otp_generate_session_id(),
             ttl=otp_test_conf.ttl,

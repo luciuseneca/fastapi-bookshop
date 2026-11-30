@@ -1,5 +1,7 @@
+from hashlib import sha256
 from typing import Optional
-from sqlalchemy import func, select
+
+from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
 from app.user.db.postgres.models import UserModel, UserRoleENUM
@@ -10,6 +12,11 @@ class CustomerSQLAlchemyREPO(BaseSQLAlchemyREPO[UserModel]):
             session=session,
             model=UserModel
         )
+
+    async def lock_registration(self, email: str) -> None:
+        digest = sha256(f"customer-registration:{email.lower()}".encode()).digest()
+        lock_id = int.from_bytes(digest[:8], byteorder="big", signed=True)
+        await self.session.execute(select(func.pg_advisory_xact_lock(cast(lock_id, BigInteger))))
 
     async def get_by_email_and_inactive(self, email: str) -> Optional[UserModel]:
         stmt = select(self.model).where(

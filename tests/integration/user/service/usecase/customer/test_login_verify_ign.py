@@ -4,7 +4,7 @@ from app.user.exception.otp.expire import OtpExpiredERR
 from app.user.exception.otp.invalid import OtpInvalidERR
 from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
 from app.core.config.user.otp.test.dto import otp_test_conf
-from app.user.dto.otp.base import OtpDTO
+from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.exception.customer.exists import CustomerNotFoundERR
 from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.core.config.base import get_settings
@@ -21,6 +21,7 @@ async def test_customer_login_confirm_success(
 ):
     otp = OtpDTO(
         owner=customer_db.email,
+        purpose=OtpPurpose.LOGIN,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -54,6 +55,7 @@ async def test_customer_login_confirm_invalid_code(
 ):
     otp = OtpDTO(
         owner=customer_db.email,
+        purpose=OtpPurpose.LOGIN,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,
@@ -90,6 +92,7 @@ async def test_customer_login_confirm_customer_not_found(
 ):
     otp = OtpDTO(
         owner="unavailable@email.com",
+        purpose=OtpPurpose.LOGIN,
         code=otp_test_conf.code,
         session_id=otp_generate_session_id(),
         ttl=otp_test_conf.ttl,

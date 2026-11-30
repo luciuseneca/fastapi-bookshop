@@ -8,7 +8,7 @@ from app.core.config.user.test.dto import user_test_conf
 def customer_authentication_usecase(fake_customer_repository, fake_otp_repository):
     return CustomerAuthenticationUC(
         transaction=AsyncMock(),
-        settings=Mock(otp=Mock(ttl=300)),
+        settings=Mock(otp=Mock(ttl=300, length=6)),
         user_repository=fake_customer_repository,
         otp_auth_session=fake_otp_repository,
     )

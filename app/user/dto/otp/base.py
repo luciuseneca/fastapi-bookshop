@@ -1,10 +1,17 @@
-from __future__ import annotations
 from dataclasses import dataclass
-import uuid
-    
+from enum import StrEnum
+from uuid import UUID
+
+
+class OtpPurpose(StrEnum):
+    LOGIN = "login"
+    REGISTER = "register"
+
+
 @dataclass(frozen=True)
 class OtpDTO:
     owner: str
+    purpose: OtpPurpose
     code: str
     ttl: int
-    session_id: uuid = None
+    session_id: UUID

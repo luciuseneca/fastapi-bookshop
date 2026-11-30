@@ -38,7 +38,7 @@
                        style="letter-spacing:.4em;text-align:center;font-size:1.2rem;">
             </div>
             <div class="form-error" id="otp-error"></div>
-            <button class="btn btn-block" type="submit" style="margin-top:.5rem;">Подтвердить</button>
+            <button class="btn btn-block" type="submit" id="otp-submit" style="margin-top:.5rem;">Подтвердить</button>
             <button class="btn btn-ghost btn-block" type="button" id="otp-back" style="margin-top:.5rem;">← Назад</button>
         </form>
 
@@ -57,12 +57,17 @@
     const next = new URLSearchParams(location.search).get("next") || "/";
     let mode = "login";       // login | register
     let sessionId = null;
+    let otpMode = null;
+    const credsSubmit = document.getElementById("creds-submit");
+    const otpSubmit = document.getElementById("otp-submit");
+    const otpBack = document.getElementById("otp-back");
 
     document.getElementById("google-login").href = `${API}/users/oauth/google/login`;
 
     /* переключение вкладок */
     document.querySelectorAll("#auth-tabs .tab").forEach((tab) => {
         tab.addEventListener("click", () => {
+            if (credsSubmit.disabled || sessionId !== null) return;
             document.querySelector("#auth-tabs .active")?.classList.remove("active");
             tab.classList.add("active");
             mode = tab.dataset.mode;
@@ -74,20 +79,22 @@
     /* шаг 1: логин/регистрация → отправка OTP */
     document.getElementById("creds-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (credsSubmit.disabled || sessionId !== null) return;
         const errorEl = document.getElementById("creds-error");
         errorEl.textContent = "";
 
         const email = document.getElementById("email").value.trim();
         const password = document.getElementById("password").value;
-        const body = mode === "register"
+        const requestMode = mode;
+        const body = requestMode === "register"
             ? { email, password, username: document.getElementById("username").value.trim() }
             : { email, password };
 
-        const btn = document.getElementById("creds-submit");
-        btn.disabled = true;
+        credsSubmit.disabled = true;
         try {
-            const data = await apiFetch(`/users/${mode}`, { method: "POST", json: body });
+            const data = await apiFetch(`/users/${requestMode}`, { method: "POST", json: body });
             sessionId = data.session_id;
+            otpMode = requestMode;
             document.getElementById("otp-email").textContent = email;
             document.getElementById("creds-form").hidden = true;
             document.getElementById("otp-form").hidden = false;
@@ -95,18 +102,20 @@
         } catch (err) {
             errorEl.textContent = typeof err.detail === "string" ? err.detail : err.message;
         } finally {
-            btn.disabled = false;
+            credsSubmit.disabled = false;
         }
     });
 
     /* шаг 2: подтверждение OTP → access token */
     document.getElementById("otp-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (otpSubmit.disabled || sessionId === null) return;
         const errorEl = document.getElementById("otp-error");
         errorEl.textContent = "";
 
+        otpSubmit.disabled = otpBack.disabled = true;
         try {
-            const data = await apiFetch(`/users/${mode}/verify`, {
+            const data = await apiFetch(`/users/${otpMode}/verify`, {
                 method: "POST",
                 json: {
                     session_id: sessionId,
@@ -118,10 +127,14 @@
             location.href = next;
         } catch (err) {
             errorEl.textContent = typeof err.detail === "string" ? err.detail : err.message;
+            otpSubmit.disabled = otpBack.disabled = false;
         }
     });
 
-    document.getElementById("otp-back").addEventListener("click", () => {
+    otpBack.addEventListener("click", () => {
+        sessionId = otpMode = null;
+        document.getElementById("otp").value = "";
+        document.getElementById("otp-error").textContent = "";
         document.getElementById("otp-form").hidden = true;
         document.getElementById("creds-form").hidden = false;
     });
