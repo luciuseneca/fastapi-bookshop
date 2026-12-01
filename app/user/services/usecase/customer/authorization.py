@@ -4,8 +4,12 @@ from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.pair import JWTTokensDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.customer.exists import CustomerNotFoundERR
+from app.user.exception.customer.registration import RegistrationConfirmedSignInERR
 from app.user.services.domain.customer.validate.exists import is_customer_not_found
-from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
+from app.user.services.infrastructure.jwt.refresh_session import (
+    JWTRefreshAuthSession,
+    RefreshSessionCreationError,
+)
 from app.user.services.infrastructure.otp.auth_session import OtpAuthSession
 from app.core.config.base import Settings
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
@@ -51,10 +55,10 @@ class CustomerAuthorizationUC:
         owner = await self.otp_auth_session.get_owner(user_data.session_id, purpose)
         async with self._transaction:
             await self.user_repository.lock_registration(owner)
+            user = await self.user_repository.get_by_email(email=owner, for_update=True)
             await self.otp_auth_session.verify_and_consume(
                 user_data.session_id, owner, purpose, user_data.otp,
             )
-            user = await self.user_repository.get_by_email(email=owner, for_update=True)
             if is_customer_not_found(user):
                 raise CustomerNotFoundERR()
 
@@ -63,7 +67,10 @@ class CustomerAuthorizationUC:
             await self.user_repository.save(user)
             user_id = str(user.id)
 
-        return await self._jwt_tokens(user_id)
+        try:
+            return await self._jwt_tokens(user_id)
+        except RefreshSessionCreationError as exc:
+            raise RegistrationConfirmedSignInERR() from exc
 
     async def _jwt_tokens(self, user_id: str) -> JWTTokensDTO:
         access_token_data = JWTAccessTokenDTO(

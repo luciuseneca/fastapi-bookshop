@@ -1,5 +1,7 @@
 from enum import IntEnum
 
+from redis.exceptions import RedisError
+
 from app.core.config.base import get_settings
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_user_sessions_conf
 from app.shared.service.infrastructure.redis.clients import RedisClient
@@ -17,19 +19,26 @@ class RefreshRotationResult(IntEnum):
     REPLAY = 2
 
 
+class RefreshSessionCreationError(RuntimeError):
+    pass
+
+
 class JWTRefreshAuthSession:
     def __init__(self, redis_connection: RedisClient):
         self._redis = redis_connection
         self.settings = get_settings()
 
     async def create(self, user_id: str, session_id: str, jti: str, ttl: int) -> None:
-        created = await self._redis.eval(
-            CREATE_REFRESH_SESSION,
-            keys=[jwt_refresh_user_sessions_conf(user_id)],
-            args=[session_id, jti, ttl, self.settings.auth.max_auth_user_sessions],
-        )
+        try:
+            created = await self._redis.eval(
+                CREATE_REFRESH_SESSION,
+                keys=[jwt_refresh_user_sessions_conf(user_id)],
+                args=[session_id, jti, ttl, self.settings.auth.max_auth_user_sessions],
+            )
+        except RedisError as exc:
+            raise RefreshSessionCreationError("Could not create a refresh session") from exc
         if not created:
-            raise RuntimeError("Could not create a refresh session")
+            raise RefreshSessionCreationError("Could not create a refresh session")
 
     async def rotate(
         self,
