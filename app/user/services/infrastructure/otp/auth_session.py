@@ -19,6 +19,11 @@ from app.user.services.infrastructure.otp.scripts import (
 OTP_PUBLICATION_LEASE_SECONDS = 10
 
 
+def _otp_owner(email: str) -> str:
+    # Preserve the database address for legacy non-ASCII accounts.
+    return email.lower() if email.isascii() else email
+
+
 class OtpAuthSession:
     def __init__(self, redis: RedisClient, settings: Settings):
         self.settings = settings.otp
@@ -42,7 +47,7 @@ class OtpAuthSession:
         return UUID(session_id)
 
     def _get_owner_keys(self, owner: str, purpose: OtpPurpose) -> tuple[str, str]:
-        digest = sha256(owner.lower().encode()).hexdigest()
+        digest = sha256(_otp_owner(owner).encode()).hexdigest()
         suffix = f"{purpose.value}:{digest}"
         return f"{self._prefix}active:{suffix}", f"{self._prefix}issued:{suffix}"
 
@@ -88,7 +93,7 @@ class OtpAuthSession:
             CREATE_OTP,
             keys=keys,
             args=[
-                str(otp.session_id), otp.owner.lower(), otp.purpose.value, otp.code,
+                str(otp.session_id), _otp_owner(otp.owner), otp.purpose.value, otp.code,
                 otp.ttl, self.settings.issue_limit, self.settings.issue_window_seconds,
                 fingerprint, int(registration_pending), self._session_prefix,
             ],
@@ -147,7 +152,7 @@ class OtpAuthSession:
         result = await self.redis.eval(
             VERIFY_OTP,
             keys=[self._get_session_key(session_id), active_key],
-            args=[str(session_id), owner.lower(), purpose.value, code, self.settings.max_attempts],
+            args=[str(session_id), _otp_owner(owner), purpose.value, code, self.settings.max_attempts],
         )
         if result == "expired":
             raise OtpExpiredERR()

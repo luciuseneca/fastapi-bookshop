@@ -26,6 +26,5 @@ def customer_register_reqt():
 def customer_google_reqt():
     return CustomerOauthREQT(
         email=user_google_test_conf.email,
-        username=user_google_test_conf.username,
         oauth_id=user_google_test_conf.oauth_id,
     )

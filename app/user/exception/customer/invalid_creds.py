@@ -7,7 +7,7 @@ class CustomerInvalidCredentialsERR(AppException):
 
 
 class CustomerInvalidEmailERR(AppException):
-    msg = 'email must be at least 3 and no more than 50 characters long'
+    msg = 'invalid email address or local part length (expected 3 to 50 characters)'
     code = 400
 
 

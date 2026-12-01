@@ -1,6 +1,6 @@
 from sqladmin.authentication import AuthenticationBackend
 from fastapi import Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from app.core.config.base import get_settings
 from app.core.db.postgres import db_helper
 from app.user.services.infrastructure.customer.check_password import user_check_password_async
@@ -65,7 +65,7 @@ class AdminAuth(AuthenticationBackend):
     ) -> UserModel | None:
         result = await session.execute(
             select(UserModel)
-            .where(UserModel.email == email)
+            .where(func.lower(UserModel.email) == func.lower(email))
         )
         return result.scalar_one_or_none()
 

@@ -22,7 +22,7 @@ class ManagerSQLAlchemyRepository(BaseSQLAlchemyREPO[UserModel]):
 
     async def get_by_email(self, email: str) -> Optional[UserModel]:
         stmt = select(UserModel).where(
-            UserModel.email == email,
+            func.lower(UserModel.email) == func.lower(email),
             UserModel.role == UserRoleENUM.MANAGER
         )
 

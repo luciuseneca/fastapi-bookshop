@@ -62,7 +62,7 @@ class CustomerAuthenticationUC:
         ):
             raise CustomerInvalidCredentialsERR()
 
-        otp = self._new_otp(user_data.email, OtpPurpose.LOGIN)
+        otp = self._new_otp(user.email, OtpPurpose.LOGIN)
         fingerprint = self._fingerprint(user_data, otp.purpose) if idempotency_key else ""
         attempt = await self._create_otp(otp, idempotency_key, fingerprint)
         return await self._queue_otp(attempt)

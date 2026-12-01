@@ -5,7 +5,7 @@ from sqlalchemy.orm import (
     Mapped, mapped_column,
     relationship
 )
-from sqlalchemy import String, Boolean, false
+from sqlalchemy import Boolean, Index, String, false, func
 from app.product.db.postgres.models.book import BookModel
 from app.product.db.postgres.models.review import ReviewModel
 from app.support.models import pg_enum
@@ -29,8 +29,13 @@ class UserStatusENUM(StrEnum):
 
 class UserModel(Base, IDMixin, TimestampMixin):
     __tablename__ = "users"
+    email: Mapped[str] = mapped_column(String(255))
 
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    __table_args__ = (
+        Index("ix_users_email_lower", func.lower(email), unique=True),
+        Index("ix_users_oauth_provider_oauth_id", "oauth_provider", "oauth_id", unique=True),
+    )
+
     username: Mapped[str] = mapped_column(String(150), unique=True, index=True)
     password: Mapped[str | None] = mapped_column(String(255))
     status: Mapped[UserStatusENUM] = mapped_column(
@@ -48,11 +53,7 @@ class UserModel(Base, IDMixin, TimestampMixin):
         nullable=True,
         index=True,
     )
-    oauth_id: Mapped[str | None] = mapped_column(
-        nullable=True,
-        unique=True,
-        index=True,
-    )
+    oauth_id: Mapped[str | None] = mapped_column(nullable=True)
     role: Mapped[UserRoleENUM] = mapped_column(
         pg_enum(UserRoleENUM, name="client_role_enum"),
         default=UserRoleENUM.CUSTOMER,
@@ -111,7 +112,7 @@ from app.support.models import ChatModel
 from enum import Enum as PyEnum
 from sqlalchemy import (
     BigInteger, String, Integer, JSON, 
-    ForeignKey, Index, Float
+    ForeignKey, Float
 )
 from sqlalchemy.orm import Mapped, mapped_column
 

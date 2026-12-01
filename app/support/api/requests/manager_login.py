@@ -8,4 +8,4 @@ class ManagerLoginREQT(BaseModel):
     @field_validator("email")
     @classmethod
     def normalize_email(cls, email: str) -> str:
-        return email.strip().lower()
+        return email.strip()

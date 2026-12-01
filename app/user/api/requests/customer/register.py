@@ -1,3 +1,4 @@
+from email_validator import EmailNotValidError, validate_email
 from pydantic import (
     BaseModel,
     field_validator,
@@ -19,10 +20,17 @@ class CustomerRegisterREQT(BaseModel):
     @field_validator("email")
     @classmethod
     def check_email(cls, email: str) -> str:
-        local_part = email.split('@')[0]
-        
-        if 3 <= len(local_part) <= 50:
-            return email.lower()
+        # The SMTP transport sends to ASCII envelope addresses.
+        if not email.isascii():
+            raise CustomerInvalidEmailERR()
+        email = email.lower()
+        try:
+            address = validate_email(email, check_deliverability=False, allow_smtputf8=False)
+        except EmailNotValidError:
+            raise CustomerInvalidEmailERR() from None
+
+        if 3 <= len(address.local_part) <= 50:
+            return email
         raise CustomerInvalidEmailERR()
 
     @field_validator("username")

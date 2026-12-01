@@ -14,7 +14,7 @@ from app.core.config.user.oauth.google_token_payload_fields import (
     GOOGLE_TOKEN_USERINFO_CONF,
     GOOGLE_TOKEN_USERINFO_EMAIL_CONF,
     GOOGLE_TOKEN_USERINFO_OAUTH_ID_CONF,
-    GOOGLE_TOKEN_USERINFO_USERNAME_CONF,
+    GOOGLE_TOKEN_USERINFO_HOSTED_DOMAIN_CONF,
 )
 from app.core.config.user.oauth.router_urls import (
     GOOGLE_CALLBACK_URL_CONF,
@@ -53,13 +53,13 @@ async def google_callback_router(
     token = await oauth.google.authorize_access_token(request)
     userinfo = token[GOOGLE_TOKEN_USERINFO_CONF]
 
-    if not userinfo[GOOGLE_TOKEN_EMAIL_VERIFIED_CONF]:
+    if userinfo.get(GOOGLE_TOKEN_EMAIL_VERIFIED_CONF) is not True:
         raise GoogleEmailNotVerifiedERR()
 
     user_data = CustomerOauthREQT(
         email=userinfo[GOOGLE_TOKEN_USERINFO_EMAIL_CONF],
         oauth_id=userinfo[GOOGLE_TOKEN_USERINFO_OAUTH_ID_CONF],
-        username=userinfo[GOOGLE_TOKEN_USERINFO_USERNAME_CONF],
+        hosted_domain=userinfo.get(GOOGLE_TOKEN_USERINFO_HOSTED_DOMAIN_CONF),
     )
     jwt_refresh_token = await google.authorize(user_data)
 

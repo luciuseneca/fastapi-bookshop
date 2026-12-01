@@ -165,14 +165,15 @@
         if (credsSubmit.disabled || !otpForm.hidden) return;
         credsError.textContent = "";
 
-        const email = emailInput.value.trim().toLowerCase();
+        const enteredEmail = emailInput.value.trim();
+        const email = /^[\x00-\x7F]*$/.test(enteredEmail) ? enteredEmail.toLowerCase() : enteredEmail;
         const username = mode === "register" ? usernameInput.value.trim() : null;
         const body = { email, password: passwordInput.value };
         if (username !== null) body.username = username;
 
         credsSubmit.disabled = true;
         try {
-            if (attempt?.mode !== mode || attempt.email.toLowerCase() !== email || attempt.expiresAt <= Date.now()) {
+            if (attempt?.mode !== mode || attempt.email !== email || attempt.expiresAt <= Date.now()) {
                 saveAttempt({ mode, email, username, key: newAttemptKey() });
             }
 

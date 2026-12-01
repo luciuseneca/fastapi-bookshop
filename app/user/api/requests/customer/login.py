@@ -14,7 +14,7 @@ class CustomerLoginREQT(BaseModel):
         local_part = email.split('@')[0]
         
         if 3 <= len(local_part) <= 50:
-            return email.lower()
+            return email.lower() if email.isascii() else email
         raise CustomerInvalidEmailERR()
     
     @field_validator("password")
