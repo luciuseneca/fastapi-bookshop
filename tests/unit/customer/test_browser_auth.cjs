@@ -29,7 +29,7 @@ function element() {
     };
 }
 
-function browser({ fetch, localStorage = storage(), sessionStorage = storage(), authForm = false }) {
+function browser({ fetch, localStorage = storage(), sessionStorage = storage(), authForm = false, next }) {
     const elements = new Map();
     const getElementById = (id) => {
         if (!elements.has(id)) elements.set(id, element());
@@ -37,7 +37,10 @@ function browser({ fetch, localStorage = storage(), sessionStorage = storage(), 
     };
     const tabs = ["login", "register"].map(mode => ({ ...element(), dataset: { mode } }));
     getElementById("otp-form").hidden = true;
-    const location = { search: "" };
+    const location = {
+        origin: "https://shop.example.test",
+        search: next === undefined ? "" : `?${new URLSearchParams({ next })}`,
+    };
     const context = vm.createContext({
         document: {
             documentElement: { dataset: {} },
@@ -52,6 +55,7 @@ function browser({ fetch, localStorage = storage(), sessionStorage = storage(), 
         sessionStorage,
         navigator: {},
         location,
+        URL,
         URLSearchParams,
         crypto: webcrypto,
         setInterval: () => 1,
@@ -181,6 +185,27 @@ test("после потери ответа и обновления страни�
     assert.equal(restored.location.href, "/");
     assert.equal(auth.sessionStorage.getItem("bookshop_customer_otp"), null);
 });
+
+for (const [next, expected] of [
+    ["/orders?tab=pending#order", "https://shop.example.test/orders?tab=pending#order"],
+    ["https://other.example.test/orders", "/"],
+    ["//other.example.test/orders", "/"],
+]) {
+    test(`после подтверждения OTP выбирает внутренний маршрут для next=${next}`, async () => {
+        const { getElementById, location } = browser({
+            authForm: true,
+            next,
+            fetch: async path => path === "/api/users/login"
+                ? acceptedOtp() : Response.json({ access_token: jwt("verified") }),
+        });
+        getElementById("email").value = "reader@example.test";
+        getElementById("password").value = "TestInputOnly!";
+        await getElementById("creds-form").submit();
+        await getElementById("otp-form").submit();
+
+        assert.equal(location.href, expected);
+    });
+}
 
 test("подтверждённая регистрация без refresh-сессии предлагает войти", async () => {
     const { getElementById, sessionStorage, tabs } = browser({

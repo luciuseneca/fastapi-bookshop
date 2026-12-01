@@ -55,7 +55,7 @@
 {% block scripts %}
 <script>
 (() => {
-    const next = new URLSearchParams(location.search).get("next") || "/";
+    const next = new URLSearchParams(location.search).get("next");
     const storageKey = "bookshop_customer_otp";
     const tabs = document.querySelectorAll("#auth-tabs .tab");
     const credsForm = document.getElementById("creds-form");
@@ -76,6 +76,16 @@
     let retryTimer;
 
     document.getElementById("google-login").href = `${API}/users/oauth/google/login`;
+
+    function getReturnUrl() {
+        if (!next?.startsWith("/") || next.startsWith("//")) return "/";
+
+        try {
+            const target = new URL(next, location.origin);
+            if (target.origin === location.origin) return target.href;
+        } catch { /* используем маршрут по умолчанию */ }
+        return "/";
+    }
 
     function readAttempt() {
         try {
@@ -224,7 +234,7 @@
             clearInterval(retryTimer);
             saveAttempt(null);
             toast("Добро пожаловать!", "success");
-            location.href = next;
+            location.href = getReturnUrl();
         } catch (error) {
             if (error.code === "registration_confirmed_sign_in") {
                 saveAttempt(null);

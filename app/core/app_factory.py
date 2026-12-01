@@ -156,13 +156,14 @@ def setup_middlewares(app: FastAPI) -> None:
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.app.secret_key,
-        max_age=60 * 60  # 1h
+        max_age=60 * 60,  # 1h
+        https_only=settings.secure_auth_cookies,
     )
 
     # cors
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=settings.api.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

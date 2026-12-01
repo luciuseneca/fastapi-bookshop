@@ -1,7 +1,8 @@
 from functools import lru_cache
 import os
 from pathlib import Path
-from pydantic import BaseModel, Field, PositiveInt, PostgresDsn
+from urllib.parse import urlsplit
+from pydantic import BaseModel, Field, PositiveInt, PostgresDsn, field_validator
 from pydantic_settings import (
     BaseSettings,
     SettingsConfigDict
@@ -41,10 +42,27 @@ class DBTestSettings(BaseModel):
 
 class ApiSettings(BaseModel):
     prefix: str
+    cors_origins: list[str] = Field(default_factory=list)
+
+    @field_validator("cors_origins")
+    @classmethod
+    def validate_cors_origins(cls, origins: list[str]) -> list[str]:
+        for origin in origins:
+            parsed = urlsplit(origin)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or "*" in parsed.netloc
+                or origin != f"{parsed.scheme}://{parsed.netloc}"
+            ):
+                raise ValueError("CORS origins must contain only an HTTP(S) scheme, host and optional port")
+        return origins
 
 
 class AuthSettings(BaseModel):
     max_auth_user_sessions: int
+    secure_cookies: bool | None = None
 
 
 class OtpSettings(BaseModel):
@@ -154,6 +172,12 @@ class Settings(BaseSettings):
     oauth_google: GoogleOauthSettings
     llm: LLMSettings
     stripe: StripeSettings
+
+    @property
+    def secure_auth_cookies(self) -> bool:
+        if self.auth.secure_cookies is not None:
+            return self.auth.secure_cookies
+        return self.env == Environment.PROD or urlsplit(self.app.host).scheme == "https"
 
 
 @lru_cache
