@@ -37,6 +37,7 @@ from app.product.db.postgres.repositories.sqlalchemy.reco_feedback import (
     BookRecoFeedbackSQLAlchemyREPO,
     book_is_visible_in_recommendations,
 )
+from app.product.db.postgres.repositories.sqlalchemy.reco_impression import BookRecoImpressionSQLAlchemyREPO
 from app.product.db.qdrant.repositories.books import BooksQdrantREPO
 from app.product.exceptions import TooManyRecoFeedSessionsERR
 from app.product.dto.book.main_reco import (
@@ -69,8 +70,6 @@ NEW_SESSION_RATE_WINDOW = 60  # секунд
 # не банится, но её вес при сэмплировании умножается на штраф — иначе
 # книга с топовым cosine-score возвращается на первую страницу после
 # каждого рефреша (seen-session живёт лишь 30 минут).
-IMPRESSIONS_TTL = 3 * 86400
-MAX_IMPRESSIONS = 300
 IMPRESSION_PENALTY = 0.25
 INTEREST_CATEGORY_BOOST = 0.15
 NEW_RECOMMENDATION_WINDOW = timedelta(days=30)
@@ -100,7 +99,7 @@ POPULAR_FALLBACK_SEED_SALT = 0x9E3779B9
 
 class BookMainRecoSeenSession:
     """
-        Показанные book_id за сессию фида.
+        Выданные book_id за сессию фида.
         Redis-список: RPUSH атомарен, поэтому параллельные запросы
         с одним session_id не теряют обновления друг друга
         (в отличие от read-modify-write поверх строки).
@@ -145,42 +144,16 @@ class BookMainRecoSeenSession:
     async def add(
         self,
         session_id: str,
-        shown_ids: list[int],
+        served_ids: list[int],
     ) -> None:
-        if not shown_ids:
+        if not served_ids:
             return
 
         key = self._reco_seen_session_key(session_id)
 
-        await self._redis.list.rpush(key, *map(str, shown_ids))
+        await self._redis.list.rpush(key, *map(str, served_ids))
         await self._redis.list.ltrim(key, -MAX_EXCLUDED_IDS, -1)
         await self._redis.key.expire(key, FEED_SESSION_TTL)
-
-    # --- кросс-сессионные показы (per-user, живут дольше сессии) ---
-
-    @staticmethod
-    def _impressions_key(user_id: int) -> str:
-        return f"book_reco:impressions:{user_id}"
-
-    async def get_impressions(self, user_id: int) -> set[int]:
-        raw = await self._redis.list.lrange(
-            self._impressions_key(user_id), 0, -1
-        )
-        return {int(value) for value in raw}
-
-    async def add_impressions(
-        self,
-        user_id: int,
-        shown_ids: list[int],
-    ) -> None:
-        if not shown_ids:
-            return
-
-        key = self._impressions_key(user_id)
-
-        await self._redis.list.rpush(key, *map(str, shown_ids))
-        await self._redis.list.ltrim(key, -MAX_IMPRESSIONS, -1)
-        await self._redis.key.expire(key, IMPRESSIONS_TTL)
 
 
 def _weighted_sample(
@@ -1503,6 +1476,7 @@ class BooksMainRecommendationsQH:
         feedback: BookRecoFeedbackSQLAlchemyREPO,
         book_repository: BookSQLAlchemyREPO,
         book_reco_session: BookMainRecoSeenSession,
+        impressions: BookRecoImpressionSQLAlchemyREPO,
         personalized: BookPersonalizedReco,
         popular: BookMainPopularReco,
         new: BookMainNewReco,
@@ -1515,6 +1489,7 @@ class BooksMainRecommendationsQH:
         self._feedback = feedback
         self._book_repo = book_repository
         self._book_reco_session = book_reco_session
+        self._impressions = impressions
         self._personalized  = personalized
         self._popular = popular
         self._new_books = new
@@ -1557,7 +1532,7 @@ class BooksMainRecommendationsQH:
         purchased_ids = await self._book_repo.get_purchased_ids_for_customer(user_id)
         excluded_ids = list(set(excluded_ids) | purchased_ids)
 
-        impressed_ids = await self._book_reco_session.get_impressions(user_id)
+        impressed_ids = await self._impressions.get_recent_book_ids(user_id)
 
         treatment_percent = self._discovery_treatment_percent
         exploration_variant = (
@@ -1683,6 +1658,7 @@ class BooksMainRecommendationsQH:
         books = [
             BookRecommendationDTO(
                 book=book_map[pick.book_id],
+                source=pick.source,
                 reason=_recommendation_reason(
                     book_map[pick.book_id], pick.source, now=now,
                     reading_categories=reading_categories,
@@ -1697,9 +1673,7 @@ class BooksMainRecommendationsQH:
             for pick in picks if pick.book_id in book_map
         ]
 
-        # Атомарный append (RPUSH), merge и trim делает сам seen-session
-        await self._book_reco_session.add(cursor.session_id, merged_ids)
-        await self._book_reco_session.add_impressions(user_id, merged_ids)
+        await self._book_reco_session.add(cursor.session_id, [item.book.id for item in books])
 
         next_cursor_obj = BookMainRecoCursorDTO(
             session_id=cursor.session_id,
@@ -1723,4 +1697,5 @@ class BooksMainRecommendationsQH:
             next_cursor=next_cursor_obj.encode() if books else None,
             exploration_variant=experiment_variant,
             session_id=cursor.session_id,
+            page=cursor.page + 1,
         )

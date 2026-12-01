@@ -46,6 +46,7 @@ from app.product.service.infrastructure.taskiq.tasks.book.qdrant_index import qd
 from app.product.service.infrastructure.taskiq.tasks.book.update_popular_books import update_books_popularity
 from app.product.service.usecase.book.exploration_impression import BookExplorationImpressionUC
 from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
+from app.product.service.usecase.book.reco_impression import BookRecoImpressionUC
 from app.shared.api.requests.cursor_pagintaion import (
     CursorEncodedPaginationREQT,
     CursorIDPaginationREQT,
@@ -78,10 +79,28 @@ async def get_main_book_recommendations(
     return BooksMainRecoRESP.from_page(page, user_id=user.sub)
 
 
-class ExplorationImpressionsREQT(BaseModel):
+class BookImpressionsREQT(BaseModel):
     tokens: list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] = Field(
         min_length=1, max_length=20,
     )
+
+
+@book_router.post(
+    "/main/recommendations/impressions",
+    summary="Учесть показы рекомендаций",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@inject
+async def record_recommendation_impressions(
+    request: BookImpressionsREQT,
+    impressions: FromDishka[BookRecoImpressionUC],
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> None:
+    await impressions.record(user_id=user.sub, tokens=request.tokens)
+
+
+class ExplorationImpressionsREQT(BookImpressionsREQT):
+    pass
 
 
 @book_router.post(

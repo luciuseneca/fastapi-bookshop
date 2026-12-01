@@ -26,6 +26,7 @@ from app.product.db.postgres.repositories.sqlalchemy.exploration_impression impo
     BookExplorationImpressionSQLAlchemyREPO,
 )
 from app.product.db.postgres.repositories.sqlalchemy.reco_feedback import BookRecoFeedbackSQLAlchemyREPO
+from app.product.db.postgres.repositories.sqlalchemy.reco_impression import BookRecoImpressionSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.review import BookReviewSQLAlchemyREPO
 from app.product.db.elasticsearch.indexes.books import BooksElasticIndex
 from app.product.db.elasticsearch.repositories.books import BooksElasticREPO
@@ -52,6 +53,7 @@ from app.product.service.infrastructure.query_handlers.review.filter import Book
 from app.product.service.usecase.book.exploration_impression import BookExplorationImpressionUC
 from app.product.service.usecase.book.personal_reco import BookPersonalRecoForCustomerUC
 from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
+from app.product.service.usecase.book.reco_impression import BookRecoImpressionUC
 from app.product.service.usecase.review.write import WriteReview
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.service.infrastructure.ollama.embedder import OllamaEmbedder
@@ -64,6 +66,8 @@ class BookProvider(Provider):
     feedback_use_case = provide(BookRecoFeedbackUC)
     exploration_impression_repository = provide(BookExplorationImpressionSQLAlchemyREPO)
     exploration_impression_use_case = provide(BookExplorationImpressionUC)
+    reco_impression_repository = provide(BookRecoImpressionSQLAlchemyREPO)
+    reco_impression_use_case = provide(BookRecoImpressionUC)
 
     @provide
     def cold_candidates_provider(
@@ -142,6 +146,7 @@ class BookProvider(Provider):
         mixer: BookMainRecoBlender,
         book_repository: BookSQLAlchemyREPO,
         feed_session_store: BookMainRecoSeenSession,
+        impressions: BookRecoImpressionSQLAlchemyREPO,
     ) -> BooksMainRecommendationsQH:
         return BooksMainRecommendationsQH(
             user_reco_profile=user_reco_profile,
@@ -154,6 +159,7 @@ class BookProvider(Provider):
             blender=mixer,
             book_repository=book_repository,
             book_reco_session=feed_session_store,
+            impressions=impressions,
             discovery_treatment_percent=get_settings().app.discovery_treatment_percent,
         )
 

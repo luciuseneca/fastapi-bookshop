@@ -417,19 +417,17 @@ async def test_current_exclusions_apply_to_a_reused_feed_cursor(new_exclusion):
         get_purchased_ids_for_customer=AsyncMock(side_effect=[
             set(), {7} if new_exclusion == "purchase" else set(),
         ]),
-        get_preview_by_ids=AsyncMock(side_effect=lambda ids: [books[i] for i in ids]),
+        get_preview_by_ids=AsyncMock(side_effect=lambda ids: [books[i] for i in ids if i in books]),
     )
     seen = Mock(
         ensure_new_session_allowed=AsyncMock(),
-        get_impressions=AsyncMock(return_value=set()),
         new_session_id=Mock(return_value="feed-session"),
         get=AsyncMock(return_value=[9]),
         add=AsyncMock(),
-        add_impressions=AsyncMock(),
     )
     personalized = Mock(get=AsyncMock(return_value=([], BookPersonalizedRecoStatusDTO("vector", 0, 0))))
     popular = Mock(get=AsyncMock(return_value=([], None, False)))
-    new = Mock(get=AsyncMock(return_value=([7, 8], 7)))
+    new = Mock(get=AsyncMock(return_value=([7, 8, 10], 7)))
     exploration = Mock(get=AsyncMock(return_value=([], None)))
     qh = BooksMainRecommendationsQH(
         user_reco_profile=Mock(get=AsyncMock(return_value=profile)),
@@ -437,6 +435,7 @@ async def test_current_exclusions_apply_to_a_reused_feed_cursor(new_exclusion):
         feedback=feedback,
         book_repository=repo,
         book_reco_session=seen,
+        impressions=Mock(get_recent_book_ids=AsyncMock(side_effect=[set(), {7}])),
         personalized=personalized,
         popular=popular,
         new=new,
@@ -447,8 +446,17 @@ async def test_current_exclusions_apply_to_a_reused_feed_cursor(new_exclusion):
     first_page = await qh.for_customer(1)
     assert {item.book.id for item in first_page.books} == {7, 8}
     assert {item.reason for item in first_page.books} == {"new_read_category"}
+    assert first_page.page == 1
+    assert personalized.get.await_args.args[5] == set()
     second_page = await qh.for_customer(1, first_page.next_cursor)
     assert [item.book.id for item in second_page.books] == [8]
+    assert second_page.page == 2
+    assert personalized.get.await_args.args[5] == {7}
+    assert new.get.await_args.args[4] == {7}
+    assert [call.args for call in seen.add.await_args_list] == [
+        ("feed-session", [item.book.id for item in first_page.books]),
+        ("feed-session", [8]),
+    ]
     seen.ensure_new_session_allowed.assert_awaited_once_with(1)
     seen.get.assert_awaited_once_with("feed-session")
     assert repo.get_purchased_ids_for_customer.await_count == 2
@@ -507,11 +515,10 @@ async def test_exploration_experiment_reserves_actual_discovery_books(
         ),
         book_reco_session=Mock(
             ensure_new_session_allowed=AsyncMock(),
-            get_impressions=AsyncMock(return_value=set()),
             new_session_id=Mock(return_value="discovery-session"),
             add=AsyncMock(),
-            add_impressions=AsyncMock(),
         ),
+        impressions=Mock(get_recent_book_ids=AsyncMock(return_value=set())),
         personalized=Mock(get=AsyncMock(
             return_value=([7], BookPersonalizedRecoStatusDTO("vector", 0, 0)),
         )),
@@ -537,3 +544,4 @@ async def test_exploration_experiment_reserves_actual_discovery_books(
         actual = {item.book.id: item.exploration_kind for item in page.books if item.exploration_kind}
         assert actual == (discovery_kinds if targeted else {7: "random", 8: "random"})
         assert {item.reason for item in page.books if item.exploration_kind} == {"exploration"}
+        assert {item.source for item in page.books if item.exploration_kind} == {FeedSlot.EXPLORATION}

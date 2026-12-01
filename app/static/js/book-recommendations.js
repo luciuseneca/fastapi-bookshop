@@ -2,12 +2,13 @@
 
 const BOOK_RECOMMENDATIONS = "/books/main/recommendations";
 const HIDDEN_RECOMMENDATIONS = `${BOOK_RECOMMENDATIONS}/hidden`;
-const EXPLORATION_IMPRESSIONS = `${BOOK_RECOMMENDATIONS}/exploration/impressions`;
+const RECOMMENDATION_IMPRESSIONS = `${BOOK_RECOMMENDATIONS}/impressions`;
 const RECO_UNDO_MS = 8000;
 
-function observeExplorationImpressions() {
-    const pending = new WeakMap();
+function observeRecommendationImpressions() {
+    const pending = new Map();
     const visibility = new IntersectionObserver(entries => {
+        if (document.hidden) return;
         const tokens = [];
         for (const { target, intersectionRatio } of entries) {
             if (intersectionRatio < 0.5 || target.hidden || !pending.has(target)) continue;
@@ -16,7 +17,7 @@ function observeExplorationImpressions() {
             visibility.unobserve(target);
         }
         for (let offset = 0; offset < tokens.length; offset += 20) {
-            apiFetch(EXPLORATION_IMPRESSIONS, {
+            apiFetch(RECOMMENDATION_IMPRESSIONS, {
                 method: "POST",
                 json: { tokens: tokens.slice(offset, offset + 20) },
                 keepalive: true,
@@ -24,10 +25,19 @@ function observeExplorationImpressions() {
         }
     }, { threshold: 0.5 });
 
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+            visibility.disconnect();
+            visibility.takeRecords();
+        } else {
+            for (const card of pending.keys()) visibility.observe(card);
+        }
+    });
+
     return {
         observe(card, token) {
             pending.set(card, token);
-            visibility.observe(card);
+            if (!document.hidden) visibility.observe(card);
         },
         unobserve(card) {
             pending.delete(card);
@@ -44,7 +54,7 @@ function startBookRecommendations() {
     const notices = document.getElementById("reco-notices");
     const retry = document.getElementById("reco-retry");
     const hidden = new Set();
-    const impressions = observeExplorationImpressions();
+    const impressions = observeRecommendationImpressions();
     let hasNext = true;
 
     function updateEmpty() {
@@ -70,8 +80,8 @@ function startBookRecommendations() {
             const firstNewCard = grid.childElementCount;
             grid.insertAdjacentHTML("beforeend", visible.map(bookCard).join(""));
             visible.forEach((book, index) => {
-                if (book.exploration_impression_token) {
-                    impressions.observe(grid.children[firstNewCard + index], book.exploration_impression_token);
+                if (book.impression_token) {
+                    impressions.observe(grid.children[firstNewCard + index], book.impression_token);
                 }
             });
             retry.hidden = true;

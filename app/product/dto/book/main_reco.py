@@ -160,6 +160,7 @@ class BookRecoPickDTO:
 class BookRecommendationDTO:
     book: BookModel
     reason: RecommendationReason
+    source: FeedSlot
     exploration_kind: ExplorationKind | None = None
 
 
@@ -169,3 +170,4 @@ class BookRecommendationsDTO:
     next_cursor: str | None
     exploration_variant: ExplorationVariant | None = None
     session_id: str | None = None
+    page: int = 1
