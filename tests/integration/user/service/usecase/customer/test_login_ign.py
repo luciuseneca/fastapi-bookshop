@@ -20,26 +20,19 @@ async def test_customer_login_success(
     clean_redis, 
     otp_auth_session,
 ):
-    otp_session_id = await customer_authentication_usecase.login(
+    attempt = await customer_authentication_usecase.login(
         customer_login_reqt
     )
-    assert otp_session_id is not None
-
-    mock_send_email.assert_called_once()
-    args, _ = mock_send_email.call_args
-    email, otp_code = args
-
-    assert email == customer_login_reqt.email
-    assert otp_code.isdigit()
-    assert len(otp_code) == settings.otp.length
+    mock_send_email.assert_awaited_once_with(str(attempt.session_id))
 
     otp = await otp_auth_session.get_by_owner(
         owner=customer_login_reqt.email, purpose=OtpPurpose.LOGIN,
     )
     assert otp is not None
     assert otp.owner == customer_login_reqt.email
-    assert otp.code == otp_code
-    assert otp.session_id == otp_session_id
+    assert otp.code.isdigit()
+    assert len(otp.code) == settings.otp.length
+    assert otp.session_id == attempt.session_id
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import replace
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +13,7 @@ from app.user.api.requests.customer.auth import CustomerAuthConfirmREQT
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.dto.jwt.pair import JWTTokensDTO
 from app.user.db.postgres.models import UserStatusENUM
-from app.user.dto.otp.base import OtpDTO, OtpPurpose
+from app.user.dto.otp.base import OtpAttempt, OtpDTO, OtpPurpose
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.otp import (
     OtpAttemptsLimitERR,
@@ -46,11 +46,13 @@ async def test_login_issues_one_email_and_consumes_otp_once(
         issuer.login(customer_login_reqt), issuer.login(customer_login_reqt),
         return_exceptions=True,
     )
-    [session_id] = [result for result in issued if isinstance(result, UUID)]
+    [attempt] = [result for result in issued if isinstance(result, OtpAttempt)]
+    session_id = attempt.session_id
     assert sum(isinstance(result, OtpNotExpiredERR) for result in issued) == 1
     queue.assert_awaited_once()
 
-    request = CustomerAuthConfirmREQT(session_id=session_id, otp=queue.await_args.args[1])
+    otp = await otp_auth_session.get(session_id)
+    request = CustomerAuthConfirmREQT(session_id=session_id, otp=otp.code)
     confirmed = await asyncio.gather(
         verifier.login_confirm(request), verifier.login_confirm(request),
         return_exceptions=True,
@@ -58,6 +60,27 @@ async def test_login_issues_one_email_and_consumes_otp_once(
     assert sum(isinstance(result, JWTTokensDTO) for result in confirmed) == 1
     assert sum(isinstance(result, OtpExpiredERR) for result in confirmed) == 1
     assert await redis_connection.zcard(jwt_refresh_user_sessions_conf(customer_db.id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_replays_of_same_login_key_queue_once(
+    customer_login_reqt, customer_db, otp_auth_session, monkeypatch,
+):
+    async def delayed_publication(session_id):
+        await asyncio.sleep(0.1)
+
+    queue = AsyncMock(side_effect=delayed_publication)
+    monkeypatch.setattr(authentication.send_otp_email, "kiq", queue)
+    repository = AsyncMock(spec=CustomerSQLAlchemyREPO)
+    repository.get_by_email_and_active.return_value = customer_db
+    issuer = CustomerAuthenticationUC(AsyncMock(), repository, otp_auth_session, get_settings())
+    key = uuid4()
+    first, second = await asyncio.gather(
+        issuer.login(customer_login_reqt, key),
+        issuer.login(customer_login_reqt, key),
+    )
+    assert first.session_id == second.session_id
+    queue.assert_awaited_once_with(str(first.session_id))
 
 
 @pytest.mark.asyncio
@@ -164,8 +187,10 @@ async def test_registration_confirmation_serializes_with_new_registration(
         next_issue = CustomerAuthenticationUC(
             SQLAlchemyTransaction(next_session), next_repo, otp_auth_session, settings,
         )
-        otp_id = await first.register(request)
-        confirm_request = CustomerAuthConfirmREQT(session_id=otp_id, otp=queue.await_args.args[1])
+        key = uuid4()
+        attempt = await first.register(request, key)
+        otp = await otp_auth_session.get(attempt.session_id)
+        confirm_request = CustomerAuthConfirmREQT(session_id=attempt.session_id, otp=otp.code)
 
         ready_to_save = asyncio.Event()
         allow_save = asyncio.Event()
@@ -205,3 +230,6 @@ async def test_registration_confirmation_serializes_with_new_registration(
         user = await next_repo.get_by_email(request.email)
         assert user.status == UserStatusENUM.ACTIVE
         assert user.username == request.username
+        replay = await first.register(request, key)
+        assert replay == OtpAttempt(attempt.session_id, expires_in=0)
+        queue.assert_awaited_once()

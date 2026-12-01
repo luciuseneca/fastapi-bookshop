@@ -15,7 +15,12 @@ async def exception_handler(request: Request, exc: AppException) -> JSONResponse
     Returns:
         JSON response containing the error detail and configured status code.
     """
-    return JSONResponse(
-        status_code=exc.code,
-        content={"detail": exc.msg},
-    )
+    content: dict[str, str | int] = {"detail": exc.msg}
+    headers = None
+    if exc.error_code is not None:
+        content["error_code"] = exc.error_code
+    if exc.retry_after is not None:
+        content["retry_after"] = exc.retry_after
+        headers = {"Retry-After": str(exc.retry_after)}
+
+    return JSONResponse(status_code=exc.code, content=content, headers=headers)

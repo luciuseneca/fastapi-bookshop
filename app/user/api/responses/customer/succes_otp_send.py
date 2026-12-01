@@ -1,7 +1,10 @@
-import uuid
+from app.user.dto.otp.base import OtpAttempt
 
-def succes_otp_sending_to_email_resp(session_id: uuid):
+
+def succes_otp_sending_to_email_resp(attempt: OtpAttempt):
     return {
-        "success": "confirmation code has been successfully sent to your email",
-        "session_id": session_id,
+        "success": "confirmation email request accepted",
+        "session_id": attempt.session_id,
+        "expires_in": attempt.expires_in,
+        "retry_after": attempt.expires_in,
     }

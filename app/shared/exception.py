@@ -1,6 +1,8 @@
 class AppException(Exception):
     msg: str = "an unknown error occurred"
     code: int = 500
+    error_code: str | None = None
+    retry_after: int | None = None
 
     def __init__(
         self,

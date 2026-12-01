@@ -1,7 +1,11 @@
+from typing import Annotated
+from uuid import UUID
+
 from dishka import FromDishka
 from fastapi import (
     APIRouter,
     Depends,
+    Header,
     Request,
     Response,
     status,
@@ -84,9 +88,10 @@ async def skip_customer_interests(
 async def register_customer_router(
     user_data: CustomerRegisterREQT,
     user_authentication: FromDishka[CustomerAuthenticationUC],
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ):
-    otp_session_id = await user_authentication.register(user_data)
-    return succes_otp_sending_to_email_resp(otp_session_id)
+    attempt = await user_authentication.register(user_data, idempotency_key)
+    return succes_otp_sending_to_email_resp(attempt)
 
 
 @customer_router.post(
@@ -99,9 +104,10 @@ async def register_customer_router(
 async def login_customer_router(
     user_data: CustomerLoginREQT,
     user_authentication: FromDishka[CustomerAuthenticationUC],
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ):
-    otp_session_id = await user_authentication.login(user_data)
-    return succes_otp_sending_to_email_resp(otp_session_id)
+    attempt = await user_authentication.login(user_data, idempotency_key)
+    return succes_otp_sending_to_email_resp(attempt)
 
 
 @customer_router.post(

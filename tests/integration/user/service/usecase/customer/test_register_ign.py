@@ -1,9 +1,11 @@
 import pytest
-import uuid
+from redis.exceptions import ConnectionError as RedisConnectionError
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 from app.user.api.requests.customer.register import CustomerRegisterREQT
 from app.user.exception.customer.exists import CustomerAlreadyExistsERR
 from app.user.exception.otp.expire import OtpNotExpiredERR
+from app.user.exception.otp.issuance import OtpDeliveryUnavailableERR, OtpIdempotencyConflictERR
 from app.user.db.postgres.models import UserStatusENUM
 from app.user.dto.otp.base import OtpDTO, OtpPurpose
 from app.user.services.infrastructure.otp.auth_session import otp_generate_session_id
@@ -24,10 +26,9 @@ async def test_customer_register_success(
     otp_auth_session,
     clean_redis,
 ):
-    otp_session_id = await customer_authentication_usecase.register(
+    attempt = await customer_authentication_usecase.register(
         customer_register_reqt
     )
-    assert otp_session_id is not None
 
     user = await customer_repository.get_by_email(
         customer_register_reqt.email
@@ -38,20 +39,67 @@ async def test_customer_register_success(
     assert user.status == UserStatusENUM.PENDING_VERIFICATION
     assert user_check_password(customer_register_reqt.password, user.password)
 
-    mock_send_email.assert_called_once()
-    args, _ = mock_send_email.call_args
-    email, otp_code = args
-    assert email == customer_register_reqt.email
-    assert otp_code.isdigit()
-    assert len(otp_code) == settings.otp.length
+    mock_send_email.assert_awaited_once_with(str(attempt.session_id))
 
     otp = await otp_auth_session.get_by_owner(
         owner=customer_register_reqt.email, purpose=OtpPurpose.REGISTER,
     )
     assert otp is not None
     assert otp.owner == customer_register_reqt.email
-    assert otp.code == otp_code
-    assert otp.session_id == otp_session_id
+    assert otp.code.isdigit()
+    assert len(otp.code) == settings.otp.length
+    assert otp.session_id == attempt.session_id
+
+
+@pytest.mark.asyncio
+@patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
+async def test_registration_key_is_bound_to_original_credentials(
+    queue, customer_authentication_usecase, customer_repository, customer_register_reqt,
+):
+    key = uuid4()
+    request = customer_register_reqt
+    first = await customer_authentication_usecase.register(request, key)
+    assert (await customer_authentication_usecase.register(request, key)).session_id == first.session_id
+
+    for changed in (
+        {"username": "Changed reader"},
+        {"password": "OtherPassword4!"},
+        {"email": "other-reader@example.org"},
+    ):
+        with pytest.raises(OtpIdempotencyConflictERR):
+            await customer_authentication_usecase.register(request.model_copy(update=changed), key)
+
+    queue.assert_awaited_once_with(str(first.session_id))
+    user = await customer_repository.get_by_email(request.email)
+    assert user.username == request.username
+    assert user_check_password(request.password, user.password)
+    assert await customer_repository.get_by_email("other-reader@example.org") is None
+
+
+@pytest.mark.asyncio
+@patch("app.user.services.usecase.customer.authentication.send_otp_email.kiq")
+async def test_registration_resumes_after_commit_before_ready(
+    queue, customer_authentication_usecase, customer_repository, customer_register_reqt,
+    otp_auth_session, monkeypatch,
+):
+    key = uuid4()
+    request = customer_register_reqt
+    with monkeypatch.context() as context:
+        mark = AsyncMock(side_effect=RedisConnectionError())
+        context.setattr(otp_auth_session, "mark_registration_ready", mark)
+        with pytest.raises(OtpDeliveryUnavailableERR):
+            await customer_authentication_usecase.register(request, key)
+
+    session_id = mark.await_args.args[1]
+    queue.assert_not_awaited()
+    assert await otp_auth_session.get(session_id) is None
+    user = await customer_repository.get_by_email(request.email)
+    assert user.status == UserStatusENUM.PENDING_VERIFICATION
+
+    attempt = await customer_authentication_usecase.register(request, key)
+    assert attempt.session_id == session_id
+    assert await otp_auth_session.get(session_id) is not None
+    queue.assert_awaited_once_with(str(session_id))
 
 
 @pytest.mark.asyncio

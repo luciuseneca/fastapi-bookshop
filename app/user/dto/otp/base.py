@@ -15,3 +15,10 @@ class OtpDTO:
     code: str
     ttl: int
     session_id: UUID
+
+
+@dataclass(frozen=True)
+class OtpAttempt:
+    session_id: UUID
+    expires_in: int
+    registration_pending: bool = False
