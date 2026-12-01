@@ -109,7 +109,7 @@
     async function loadChats() {
         listEl.innerHTML = '<div class="skeleton" style="height:4rem;margin-bottom:.5rem;"></div>'.repeat(3);
         try {
-            const chats = await apiFetch(`/support/manager/chats?status=${currentStatus}`);
+            const chats = await apiFetch(`/support/manager/chats?status=${currentStatus}`, { auth: "required" });
             if (!chats.length) {
                 listEl.innerHTML = emptyState("📭", "Чатов нет");
                 return;
@@ -134,7 +134,9 @@
     /* ---------- история сообщений (offset-пагинация, asc) ---------- */
     async function loadHistory(chatId) {
         const messages = await apiFetch(
-            `/support/manager/chats/${chatId}/messages?limit=${MSG_LIMIT}&offset=${msgOffset}`);
+            `/support/manager/chats/${chatId}/messages?limit=${MSG_LIMIT}&offset=${msgOffset}`,
+            { auth: "required" },
+        );
 
         body.querySelector(".history-more")?.remove();
         messages.forEach((m) => addMsg(m));
@@ -250,7 +252,7 @@
             item.querySelector(".tpl-del").addEventListener("click", async () => {
                 if (!confirm(`Удалить шаблон «${tpl.title}»?`)) return;
                 try {
-                    await apiFetch(`/support/manager/templates/${tpl.id}`, { method: "DELETE" });
+                    await apiFetch(`/support/manager/templates/${tpl.id}`, { method: "DELETE", auth: "required" });
                     templates = templates.filter((t) => t.id !== tpl.id);
                     renderTemplates();
                     toast("Шаблон удалён", "success");
@@ -262,7 +264,7 @@
     async function loadTemplates() {
         tplList.innerHTML = '<div class="skeleton" style="height:3rem;margin:.35rem;"></div>'.repeat(3);
         try {
-            templates = await apiFetch("/support/manager/templates");
+            templates = await apiFetch("/support/manager/templates", { auth: "required" });
             renderTemplates();
         } catch (e) {
             templates = null;
@@ -288,6 +290,7 @@
         try {
             const created = await apiFetch("/support/manager/templates", {
                 method: "POST",
+                auth: "required",
                 json: { title, content },
             });
             templates = [...(templates ?? []), created]
@@ -309,7 +312,7 @@
     assignBtn.addEventListener("click", async () => {
         if (!currentChat) return;
         try {
-            await apiFetch(`/support/manager/chats/${currentChat}/assign`, { method: "POST" });
+            await apiFetch(`/support/manager/chats/${currentChat}/assign`, { method: "POST", auth: "required" });
             toast(`Чат #${currentChat} взят в работу`, "success");
             assignBtn.hidden = true;
             loadChats();
@@ -319,7 +322,7 @@
     closeBtn.addEventListener("click", async () => {
         if (!currentChat) return;
         try {
-            await apiFetch(`/support/manager/chats/${currentChat}/close`, { method: "POST" });
+            await apiFetch(`/support/manager/chats/${currentChat}/close`, { method: "POST", auth: "required" });
             toast(`Чат #${currentChat} закрыт`, "success");
             ws?.close();
             loadChats();
@@ -355,6 +358,7 @@
         try {
             const jwt = await apiFetch("/support/manager/login", {
                 method: "POST",
+                auth: "none",
                 json: {
                     email: document.getElementById("login-email").value.trim(),
                     password: document.getElementById("login-password").value,
@@ -363,21 +367,20 @@
             setToken(jwt.access_token);
             showPanel();
         } catch (err) {
-            loginErr.textContent = err.status === 401 ? "Неверный email или пароль" : err.message;
+            loginErr.textContent = err.code === "invalid_credentials" ? "Неверный email или пароль" : err.message;
         }
     });
 
     /* старт: если уже вошли менеджером — сразу панель */
-    const token = getToken() || await refreshAccessToken();
-    if (!token) {
-        showLogin();
-    } else {
-        try {
-            await apiFetch("/support/manager/chats?status=queue");
+    try {
+        if (getToken() || await refreshAccessToken()) {
+            await apiFetch("/support/manager/chats?status=queue", { auth: "required" });
             showPanel();
-        } catch (err) {
-            showLogin(err.status === 403 ? "Этот аккаунт — не менеджер. Войдите под аккаунтом менеджера." : "");
+        } else {
+            showLogin();
         }
+    } catch (err) {
+        showLogin(err.message);
     }
 })();
 </script>

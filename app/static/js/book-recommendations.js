@@ -19,6 +19,7 @@ function observeRecommendationImpressions() {
         for (let offset = 0; offset < tokens.length; offset += 20) {
             apiFetch(RECOMMENDATION_IMPRESSIONS, {
                 method: "POST",
+                auth: "required",
                 json: { tokens: tokens.slice(offset, offset + 20) },
                 keepalive: true,
             }).catch(() => {});
@@ -67,7 +68,7 @@ function startBookRecommendations() {
         async fetchPage(cursor) {
             const qs = cursor ? `?encoded_cursor=${encodeURIComponent(cursor)}` : "";
             try {
-                const data = await apiFetch(`${BOOK_RECOMMENDATIONS}${qs}`);
+                const data = await apiFetch(`${BOOK_RECOMMENDATIONS}${qs}`, { auth: "required" });
                 hasNext = Boolean(data.next_cursor) && data.books.length > 0;
                 return { items: data.books, next: data.next_cursor, hasNext };
             } catch (error) {
@@ -118,7 +119,7 @@ function startBookRecommendations() {
             undo.disabled = true;
             clearTimeout(timeout);
             try {
-                await apiFetch(`${HIDDEN_RECOMMENDATIONS}/${bookId}`, { method: "DELETE" });
+                await apiFetch(`${HIDDEN_RECOMMENDATIONS}/${bookId}`, { method: "DELETE", auth: "required" });
             } catch {
                 message.textContent = "Не удалось вернуть книгу.";
                 undo.disabled = false;
@@ -145,7 +146,7 @@ function startBookRecommendations() {
         card.hidden = true;
         updateEmpty();
         try {
-            await apiFetch(`${HIDDEN_RECOMMENDATIONS}/${bookId}`, { method: "PUT" });
+            await apiFetch(`${HIDDEN_RECOMMENDATIONS}/${bookId}`, { method: "PUT", auth: "required" });
         } catch {
             hidden.delete(bookId);
             card.hidden = false;
@@ -181,7 +182,7 @@ function startHiddenBookSettings() {
         error.textContent = "";
         try {
             const query = cursor ? `?id_cursor=${encodeURIComponent(cursor)}` : "";
-            const data = await apiFetch(`${HIDDEN_RECOMMENDATIONS}${query}`);
+            const data = await apiFetch(`${HIDDEN_RECOMMENDATIONS}${query}`, { auth: "required" });
             cursor = data.next;
             hasNext = data.has_next;
             for (const book of data.books) {
@@ -212,7 +213,9 @@ function startHiddenBookSettings() {
         error.textContent = "";
         button.disabled = true;
         try {
-            await apiFetch(`${HIDDEN_RECOMMENDATIONS}/${row.dataset.bookId}`, { method: "DELETE" });
+            await apiFetch(`${HIDDEN_RECOMMENDATIONS}/${row.dataset.bookId}`, {
+                method: "DELETE", auth: "required",
+            });
         } catch {
             button.disabled = false;
             error.textContent = "Не удалось вернуть книгу.";

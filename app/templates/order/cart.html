@@ -132,7 +132,7 @@
         try {
             const { quantity } = await apiFetch(
                 `/books/cart/${bookId}/quantity?quantity=${newQty}`,
-                { method: "PATCH" },
+                { method: "PATCH", auth: "required" },
             );
 
             if (quantity === 0) {
@@ -159,6 +159,7 @@
         try {
             const { checkout_url } = await apiFetch("/orders", {
                 method: "POST",
+                auth: "required",
                 json: {
                     items: sel.map(it => ({
                         book_id: it.book.id,
@@ -180,7 +181,7 @@
     }
 
     try {
-        const cart = await apiFetch("/books/cart/by/user");
+        const cart = await apiFetch("/books/cart/by/user", { auth: "required" });
         items = cart.items;
 
         // по умолчанию выбираем первые MAX_ITEMS доступных позиций

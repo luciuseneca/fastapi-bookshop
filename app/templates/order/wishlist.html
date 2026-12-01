@@ -35,7 +35,7 @@
 
     window.removeFromWishlist = async (bookId) => {
         try {
-            await apiFetch(`/books/wishlist/${bookId}`, { method: "DELETE" });
+            await apiFetch(`/books/wishlist/${bookId}`, { method: "DELETE", auth: "required" });
             userLists.wishlist.delete(Number(bookId));
             document.getElementById(`wish-${bookId}`)?.remove();
             toast("Книга удалена из избранного", "success");
@@ -51,7 +51,7 @@
     }
 
     try {
-        const items = await apiFetch("/books/wishlist/by/user");
+        const items = await apiFetch("/books/wishlist/by/user", { auth: "required" });
         if (!items.length) return showEmpty();
         root.innerHTML = items.map(itemRow).join("");
     } catch (e) {

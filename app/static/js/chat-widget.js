@@ -126,7 +126,7 @@
     /* разбор text/event-stream из fetch-стрима */
     async function streamChat(message, onEvent, _retry = true) {
         const token = getToken();
-        const res = await fetch(`${API}/agent/chat`, {
+        const res = await fetchApiResponse("/agent/chat", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -136,14 +136,13 @@
             body: JSON.stringify({ message }),
         });
 
-        if (res.status === 401 && _retry && await refreshAccessToken(token)) {
-            return streamChat(message, onEvent, false);
-        }
-
         if (!res.ok) {
-            let detail = res.statusText;
-            try { detail = (await res.json()).detail ?? detail; } catch { /* ignore */ }
-            throw new Error(detail);
+            const error = await readApiError(res);
+            if (_retry && isAccessTokenError(error)) {
+                if (await refreshAccessToken(token)) return streamChat(message, onEvent, false);
+                throw new ApiError(401, "Сессия истекла. Войдите снова.", "session_expired");
+            }
+            throw error;
         }
 
         const reader = res.body.getReader();
@@ -309,12 +308,16 @@
         fabIcon.textContent = open ? "✕" : "💬";
         if (!open) return;
 
-        if (await ensureAuth()) {
-            if (activeTab === "support") supportConnect();
-            panes[activeTab].input.focus();
-        } else {
-            showLoginPrompt(panes.agent);
-            showLoginPrompt(panes.support);
+        try {
+            if (await ensureAuth()) {
+                if (activeTab === "support") supportConnect();
+                panes[activeTab].input.focus();
+            } else {
+                showLoginPrompt(panes.agent);
+                showLoginPrompt(panes.support);
+            }
+        } catch (error) {
+            toast(error.message, "error");
         }
         if (activeTab === "support") fabDot.hidden = true;
     }

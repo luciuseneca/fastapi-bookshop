@@ -35,7 +35,7 @@
         error.textContent = "";
         retry.hidden = true;
         try {
-            const data = await apiFetch("/users/me/interests");
+            const data = await apiFetch("/users/me/interests", { auth: "required" });
             showReaderInterests(document.getElementById("reader-interests"), data, () => {
                 location.assign("/");
             });

@@ -171,6 +171,7 @@
         try {
             await apiFetch("/books/reviews", {
                 method: "POST",
+                auth: "required",
                 json: { book_id: book.id, rating, comment: comment || null },
             });
             toast("Отзыв опубликован", "success");

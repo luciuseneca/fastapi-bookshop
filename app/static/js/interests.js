@@ -40,7 +40,7 @@ function showReaderInterests(panel, data, onComplete) {
         pending = true;
         updateControls();
         try {
-            await apiFetch(path, options);
+            await apiFetch(path, { ...options, auth: "required" });
         } catch (err) {
             error.textContent = err.status === 422 && typeof err.detail === "string"
                 ? err.detail : "Не удалось обновить интересы. Попробуйте ещё раз.";

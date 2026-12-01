@@ -62,13 +62,18 @@
         popularPager.loadNext();
     }
 
-    const hasCurrentToken = tokenPayload(getToken())?.exp > Date.now() / 1000;
-    if (!hasCurrentToken && !(await refreshAccessToken())) {
+    let token;
+    try {
+        token = await refreshAccessToken();
+    } catch (error) {
+        toast(error.message, "error");
+    }
+    if (!token) {
         startPopularBooks();
         return;
     }
 
-    const interests = await apiFetch("/users/me/interests").catch(() => null);
+    const interests = await apiFetch("/users/me/interests", { auth: "required" }).catch(() => null);
     if (!getToken()) {
         startPopularBooks();
         return;

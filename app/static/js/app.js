@@ -58,6 +58,8 @@ function csrfHeaders(headers = {}) {
 }
 
 let accessTokenRefreshPromise = null;
+const ACCESS_TOKEN_ERRORS = new Set(["jwt_expired", "jwt_invalid", "jwt_invalid_format", "jwt_type_invalid"]);
+const REFRESH_SESSION_ERRORS = new Set(["jwt_invalid", "jwt_invalid_format", "refresh_token_replay_detected"]);
 
 function withRefreshCookieLock(callback) {
     // Витрина и панель менеджера используют одну refresh-cookie на origin.
@@ -75,7 +77,7 @@ async function refreshAccessToken(rejectedToken = null) {
             return current;
         }
         // Читаем CSRF-cookie после получения блокировки.
-        return refreshAccessTokenOnce();
+        return refreshAccessTokenOnce(current);
     });
 
     try {
@@ -85,44 +87,79 @@ async function refreshAccessToken(rejectedToken = null) {
     }
 }
 
-async function refreshAccessTokenOnce() {
-    try {
-        const res = await fetch(`${API}/users/token/refresh`, {
-            method: "POST",
-            credentials: "include",
-            headers: csrfHeaders(),
-        });
-        if (!res.ok) throw new Error("refresh failed");
-        const data = await res.json();
-
-        // refresh-cookie у витрины и панели общий: сессия менеджера
-        // не должна авторизовать покупателя, и наоборот
-        if (!isScopeToken(data.access_token)) {
-            clearToken();
-            return null;
-        }
-
-        setToken(data.access_token);
-        return data.access_token;
-    } catch {
-        clearToken();
-        return null;
-    }
-}
-
 class ApiError extends Error {
-    constructor(status, detail) {
+    constructor(status, detail, code = null, retryAfter = null) {
         super(typeof detail === "string" ? detail : JSON.stringify(detail));
         this.status = status;
         this.detail = detail;
+        this.code = code;
+        this.retryAfter = retryAfter;
     }
 }
 
-/**
- * fetch к API: JSON, Bearer-токен, один повтор при ошибке access-токена.
- */
+async function fetchApiResponse(path, options) {
+    try {
+        return await fetch(`${API}${path}`, options);
+    } catch (error) {
+        if (error.name === "AbortError") throw error;
+        throw new ApiError(0, "Ответ от сервера не получен. Проверьте подключение и повторите запрос.", "network_error");
+    }
+}
+
+async function readApiError(response) {
+    const data = await response.json().catch(() => null);
+    return new ApiError(response.status, data?.detail ?? response.statusText,
+        data?.error_code, data?.retry_after);
+}
+
+function isAccessTokenError(error) {
+    return [401, 403].includes(error.status) && ACCESS_TOKEN_ERRORS.has(error.code);
+}
+
+async function refreshAccessTokenOnce(previousToken) {
+    function endSession() {
+        // Пока ждали ответ, другая вкладка могла завершить новый вход.
+        if (getToken() === previousToken) clearToken();
+        return null;
+    }
+
+    const headers = csrfHeaders();
+    if (!headers[CSRF_HEADER]) return endSession();
+
+    const res = await fetchApiResponse("/users/token/refresh", {
+        method: "POST",
+        credentials: "include",
+        headers,
+    });
+    if (!res.ok) {
+        const error = await readApiError(res);
+        if ([401, 403].includes(error.status) && REFRESH_SESSION_ERRORS.has(error.code)) {
+            return endSession();
+        }
+        if (error.status >= 500) {
+            throw new ApiError(error.status, "Сервер временно недоступен. Попробуйте ещё раз.", error.code);
+        }
+        if (error.code === "csrf_token_invalid") {
+            throw new ApiError(error.status, "Не удалось обновить сессию. Обновите страницу и повторите запрос.", error.code);
+        }
+        throw error;
+    }
+
+    const data = await res.json().catch(() => null);
+    if (typeof data?.access_token !== "string" || !tokenPayload(data.access_token)) {
+        throw new ApiError(res.status, "Сервер прислал некорректный ответ. Попробуйте ещё раз.");
+    }
+    // У панели и витрины общая refresh-cookie, а роли различаются.
+    if (!isScopeToken(data.access_token)) return endSession();
+
+    setToken(data.access_token);
+    return data.access_token;
+}
+
+/** auth: required (с обновлением токена), optional или none. */
 async function apiFetch(path, options = {}, _retry = true) {
-    const opts = { credentials: "include", ...options };
+    const { auth = "optional", ...requestOptions } = options;
+    const opts = { credentials: "include", ...requestOptions };
     opts.headers = { ...(options.headers || {}) };
 
     if (opts.json !== undefined) {
@@ -131,8 +168,10 @@ async function apiFetch(path, options = {}, _retry = true) {
         delete opts.json;
     }
 
-    const token = getToken();
-    if (token) opts.headers["Authorization"] = `Bearer ${token}`;
+    const token = auth === "none" ? null : getToken();
+    if (token && (auth === "required" || tokenPayload(token)?.exp > Date.now() / 1000)) {
+        opts.headers["Authorization"] = `Bearer ${token}`;
+    }
 
     // CSRF-заголовок на все изменяющие запросы (для cookie-эндпоинтов —
     // обязателен, для Bearer-эндпоинтов — безвредный defense-in-depth)
@@ -140,43 +179,50 @@ async function apiFetch(path, options = {}, _retry = true) {
         csrfHeaders(opts.headers);
     }
 
-    const res = await fetch(`${API}${path}`, opts);
+    const res = await fetchApiResponse(path, opts);
 
     if (!res.ok) {
-        let detail = res.statusText;
-        try { detail = (await res.json()).detail ?? detail; } catch { /* ignore */ }
-        if (_retry && (res.status === 401 || (res.status === 403 && detail === "token is invalid"))) {
+        const error = await readApiError(res);
+        if (_retry && auth === "required" && isAccessTokenError(error)) {
             const newToken = await refreshAccessToken(token);
             if (newToken) return apiFetch(path, options, false);
+            throw new ApiError(401, "Сессия истекла. Войдите снова.", "session_expired");
         }
-        throw new ApiError(res.status, detail);
+        throw error;
     }
 
     if (res.status === 204) return null;
-    return res.json();
+    try {
+        return await res.json();
+    } catch {
+        throw new ApiError(res.status, "Сервер прислал неполный или некорректный ответ. Повторите запрос.");
+    }
 }
 
 /** Требует авторизацию: возвращает токен или уводит на /auth. */
 async function requireAuth() {
-    let token = getToken() || await refreshAccessToken();
-    if (!token) {
-        const next = encodeURIComponent(location.pathname + location.search);
-        location.href = `/auth?next=${next}`;
+    try {
+        const token = getToken() || await refreshAccessToken();
+        if (token) return token;
+    } catch (error) {
+        toast(error.message, "error");
         return null;
     }
-    return token;
+    const next = encodeURIComponent(location.pathname + location.search);
+    location.href = `/auth?next=${next}`;
+    return null;
 }
 
 async function logout(everywhere = false) {
     try {
         await withRefreshCookieLock(async () => {
-            await apiFetch(`/users/logout${everywhere ? "/all" : ""}`, { method: "POST" }, false);
+            await apiFetch(`/users/logout${everywhere ? "/all" : ""}`, { method: "POST", auth: "none" });
             clearToken();
         });
     } catch (error) {
-        const message = error instanceof ApiError
-            ? "Сервер не подтвердил выход. Попробуйте ещё раз."
-            : "Ответ от сервера не получен. Проверьте подключение и повторите выход.";
+        const message = error.code === "network_error"
+            ? "Ответ от сервера не получен. Проверьте подключение и повторите выход."
+            : "Сервер не подтвердил выход. Попробуйте ещё раз.";
         toast(message, "error");
         return;
     }
@@ -298,8 +344,8 @@ async function loadUserLists(force = false) {
     if (userLists.loaded && !force) return userLists;
 
     const [cart, wish] = await Promise.all([
-        apiFetch("/books/cart/by/user").catch(() => ({ items: [] })),
-        apiFetch("/books/wishlist/by/user").catch(() => []),
+        apiFetch("/books/cart/by/user", { auth: "required" }).catch(() => ({ items: [] })),
+        apiFetch("/books/wishlist/by/user", { auth: "required" }).catch(() => []),
     ]);
 
     userLists.cart = new Set((cart.items || []).map((i) => i.book.id));
@@ -349,7 +395,7 @@ function applyBookStates(scope = document) {
 async function addToCart(bookId) {
     if (!await requireAuth()) return;
     try {
-        await apiFetch(`/books/cart?book_id=${bookId}`, { method: "POST" });
+        await apiFetch(`/books/cart?book_id=${bookId}`, { method: "POST", auth: "required" });
         userLists.cart.add(Number(bookId));
         applyBookStates();
         toast("Книга добавлена в корзину", "success");
@@ -361,7 +407,7 @@ async function addToCart(bookId) {
 async function addToWishlist(bookId) {
     if (!await requireAuth()) return;
     try {
-        await apiFetch(`/books/wishlist?book_id=${bookId}`, { method: "POST" });
+        await apiFetch(`/books/wishlist?book_id=${bookId}`, { method: "POST", auth: "required" });
         userLists.wishlist.add(Number(bookId));
         applyBookStates();
         toast("Книга добавлена в избранное", "success");
@@ -520,9 +566,13 @@ function renderPagination(container, meta, onPage) {
 document.addEventListener("DOMContentLoaded", async () => {
     // OAuth callback сохраняет refresh-cookie и перенаправляет на главную.
     // До отрисовки шапки восстанавливаем access-токен из этой cookie.
-    const token = getToken() || await refreshAccessToken();
-
     const authSlot = document.getElementById("nav-auth");
+    let token, authError;
+    try {
+        token = getToken() || await refreshAccessToken();
+    } catch (error) {
+        authError = error;
+    }
     if (authSlot) {
         if (token) {
             authSlot.innerHTML = IS_MANAGER_SCOPE ? "" :
@@ -530,6 +580,8 @@ document.addEventListener("DOMContentLoaded", async () => {
             authSlot.insertAdjacentHTML("beforeend",
                 '<button class="btn btn-ghost btn-sm" id="nav-logout">Выйти</button>');
             document.getElementById("nav-logout").addEventListener("click", () => logout());
+        } else if (authError) {
+            authSlot.textContent = authError.message;
         } else {
             authSlot.innerHTML = '<a class="btn btn-sm" href="/auth">Войти</a>';
         }

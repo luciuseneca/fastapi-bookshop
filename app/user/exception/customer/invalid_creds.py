@@ -3,6 +3,7 @@ from app.shared.exception import AppException
 class CustomerInvalidCredentialsERR(AppException):
     msg = "invalid credentials provided"
     code = 401
+    error_code = "invalid_credentials"
 
 
 class CustomerInvalidEmailERR(AppException):
