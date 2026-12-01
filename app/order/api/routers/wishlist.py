@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -89,6 +91,7 @@ async def add_item_to_wishlist_router(
         user_id=user.sub,
         type=CustomerEventENUM.WISHLIST_ADD,
         book_id=book_id,
+        occurred_at=datetime.now(timezone.utc),
     )
 
     await publish_customer_personal_books_reco_rmq_safe(

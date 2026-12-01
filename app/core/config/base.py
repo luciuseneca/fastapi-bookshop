@@ -1,7 +1,7 @@
 from functools import lru_cache
 import os
 from pathlib import Path
-from pydantic import BaseModel, PositiveInt, PostgresDsn
+from pydantic import BaseModel, Field, PositiveInt, PostgresDsn
 from pydantic_settings import (
     BaseSettings,
     SettingsConfigDict
@@ -22,6 +22,7 @@ class AppSettings(BaseModel):
     host: str
     secret_key: str
     templates_dir: Path
+    discovery_treatment_percent: int = Field(default=50, ge=0, le=100)
 
 
 class DBSettings(BaseModel):

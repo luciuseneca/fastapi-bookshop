@@ -1,4 +1,4 @@
-from typing import List
+from typing import Annotated, List
 
 from dishka import FromDishka
 from dishka.integrations.fastapi import inject
@@ -10,6 +10,7 @@ from fastapi import (
     Query,
     status,
 )
+from pydantic import BaseModel, Field, StringConstraints
 from app.user.api.dependencies import auth_customer, auth_customer_optional
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
@@ -43,6 +44,7 @@ from app.product.service.infrastructure.query_handlers.book.similar import (
 )
 from app.product.service.infrastructure.taskiq.tasks.book.qdrant_index import qdrant_index_books_task
 from app.product.service.infrastructure.taskiq.tasks.book.update_popular_books import update_books_popularity
+from app.product.service.usecase.book.exploration_impression import BookExplorationImpressionUC
 from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
 from app.shared.api.requests.cursor_pagintaion import (
     CursorEncodedPaginationREQT,
@@ -73,10 +75,27 @@ async def get_main_book_recommendations(
         encoded_cursor=encoded_cursor,
     )
 
-    return BooksMainRecoRESP.from_page(
-        books=page.books,
-        next_cursor=page.next_cursor,
+    return BooksMainRecoRESP.from_page(page, user_id=user.sub)
+
+
+class ExplorationImpressionsREQT(BaseModel):
+    tokens: list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] = Field(
+        min_length=1, max_length=20,
     )
+
+
+@book_router.post(
+    "/main/recommendations/exploration/impressions",
+    summary="Учесть показы книг для открытий",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@inject
+async def record_exploration_impressions(
+    request: ExplorationImpressionsREQT,
+    impressions: FromDishka[BookExplorationImpressionUC],
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> None:
+    await impressions.record(user_id=user.sub, tokens=request.tokens)
 
 
 @book_router.get("/main/recommendations/hidden", summary="Скрытые рекомендации")

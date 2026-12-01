@@ -21,6 +21,7 @@ from app.order.db.models.order import (
     PaymentModel,
     PaymentStatusENUM,
 )
+from app.order.db.models.wishlist import WishlistModel
 from app.product.api.routers.book import book_router
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.models.book import BookPopularityStatsModel
@@ -37,7 +38,7 @@ from app.product.service.infrastructure.query_handlers.book.main_reco import (
 from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.user.api import dependencies
-from app.user.db.postgres.models import UserModel
+from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel, UserModel
 from app.user.dto.customer.authorized import CustomerAuthorizedDTO
 from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
 
@@ -258,3 +259,95 @@ async def test_all_main_feed_sources_exclude_books_from_confirmed_payments(db_se
     assert set(picks) == expected
     picks, _ = await BookMainExplorationReco(db_helper).get(2, cursor, excluded_ids, user_id=user.id)
     assert set(picks) == expected
+
+
+@pytest.mark.asyncio
+async def test_targeted_exploration_and_random_control(db_session):
+    users, books = await add_catalog(db_session, count=1)
+    user, other_user = users
+    known_book = books[0]
+    favorite = known_book.category
+    new_author = AuthorModel(slug="discovery-author", name="Новый автор")
+    wishlist_author = AuthorModel(slug="wishlist-author", name="Автор из избранного")
+    purchased_author = AuthorModel(slug="purchased-author", name="Автор купленной книги")
+    selected = BookCategoryModel(slug="selected-genre", title="Выбранный жанр")
+    read = BookCategoryModel(slug="read-genre", title="Знакомый жанр")
+    outside = BookCategoryModel(slug="outside-genre", title="Незнакомый жанр")
+
+    def book(key, category, *, author=new_author, is_available=True):
+        return BookModel(
+            title=f"Книга {key}", slug=f"discovery-{key}", price=Decimal("100.00"),
+            author=author, category=category, random_key=key,
+            is_available=is_available,
+        )
+
+    excluded = book(2, favorite)
+    hidden = book(3, favorite)
+    unavailable = book(4, favorite, is_available=False)
+    same_wishlisted_author = book(5, favorite, author=wishlist_author)
+    same_purchased_author = book(6, favorite, author=purchased_author)
+    new_author_book = book(7, favorite)
+    explicit_interest = book(8, selected)
+    habitual_genre = book(9, read)
+    interacted = book(10, outside)
+    outside_book = book(11, outside)
+    wishlisted = book(12, favorite, author=wishlist_author)
+    purchased = book(13, favorite, author=purchased_author)
+    db_session.add_all([
+        excluded, hidden, unavailable, same_wishlisted_author, same_purchased_author,
+        new_author_book, explicit_interest, habitual_genre, interacted, outside_book,
+        wishlisted, purchased,
+    ])
+    await db_session.flush()
+    await BookRecoFeedbackSQLAlchemyREPO(db_session).hide(user.id, hidden.id)
+    db_session.add(WishlistModel(user_id=user.id, book_id=wishlisted.id))
+
+    # Старые взаимодействия с автором остаются в БД после выхода из окна профиля.
+    db_session.add_all([
+        CustomerEventModel(
+            user_id=reader.id, book_id=seen_book.id,
+            author_id=seen_book.author_id, category_id=seen_book.category_id,
+            event_type=CustomerEventENUM.VIEW,
+        )
+        for reader, seen_book in ((user, known_book), (other_user, new_author_book))
+    ])
+    await db_session.flush()
+
+    @asynccontextmanager
+    async def sessions():
+        yield db_session
+
+    exploration = BookMainExplorationReco(SimpleNamespace(session_factory=sessions))
+    cursor = BookMainRecoCursorDTO.initial(seed=2, session_id="discovery")
+    cursor.exploration_last_random_key = 0
+    profile = CustomerRecoProfileDTO(
+        user_id=user.id, top_categories=[favorite.id], top_authors=[],
+        category_scores={favorite.id: 2, read.id: 1}, author_scores={},
+        recent_searches=[], interacted_books=[interacted.id],
+        selected_category_ids=[selected.id],
+    )
+
+    excluded_ids = [excluded.id, purchased.id]
+    purchased_ids = {purchased.id}
+    control, control_key = await exploration.get(2, cursor, excluded_ids, user_id=user.id)
+    assert control == [known_book.id, same_wishlisted_author.id]
+    assert control_key == 5
+
+    treatment, treatment_key = await exploration.get_targeted(
+        2, cursor, excluded_ids, profile=profile, purchased_ids=purchased_ids,
+    )
+    assert treatment == {new_author_book.id: "new_author", outside_book.id: "outside_interests"}
+    assert treatment_key == 0
+
+    fallback, fallback_key = await exploration.get_targeted(
+        2, cursor, [*excluded_ids, outside_book.id], profile=profile, purchased_ids=purchased_ids,
+    )
+    assert fallback == {new_author_book.id: "new_author", known_book.id: "random"}
+    assert fallback_key == 1
+
+    cursor.exploration_last_random_key = 10
+    rotation, rotation_key = await exploration.get(
+        2, cursor, [*excluded_ids, wishlisted.id], user_id=user.id,
+    )
+    assert rotation == [outside_book.id, known_book.id]
+    assert rotation_key == 1

@@ -17,10 +17,14 @@ from app.user.services.infrastructure.customer.reco_profile import (
     CustomerProfileUpdateProcess,
 )
 from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
+from app.core.config.base import get_settings
 from app.core.db.postgres import DatabaseHelper
 from app.product.db.postgres.repositories.sqlalchemy.author import BookAuthorSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.category import BookCategorySQLAlchemyREPO
+from app.product.db.postgres.repositories.sqlalchemy.exploration_impression import (
+    BookExplorationImpressionSQLAlchemyREPO,
+)
 from app.product.db.postgres.repositories.sqlalchemy.reco_feedback import BookRecoFeedbackSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.review import BookReviewSQLAlchemyREPO
 from app.product.db.elasticsearch.indexes.books import BooksElasticIndex
@@ -45,6 +49,7 @@ from app.product.service.infrastructure.query_handlers.book.main_reco import (
 )
 from app.product.service.infrastructure.query_handlers.book.similar import BookContentSimilarQH
 from app.product.service.infrastructure.query_handlers.review.filter import BookReviewFilterQH
+from app.product.service.usecase.book.exploration_impression import BookExplorationImpressionUC
 from app.product.service.usecase.book.personal_reco import BookPersonalRecoForCustomerUC
 from app.product.service.usecase.book.reco_feedback import BookRecoFeedbackUC
 from app.product.service.usecase.review.write import WriteReview
@@ -57,6 +62,8 @@ class BookProvider(Provider):
 
     feedback_repository = provide(BookRecoFeedbackSQLAlchemyREPO)
     feedback_use_case = provide(BookRecoFeedbackUC)
+    exploration_impression_repository = provide(BookExplorationImpressionSQLAlchemyREPO)
+    exploration_impression_use_case = provide(BookExplorationImpressionUC)
 
     @provide
     def cold_candidates_provider(
@@ -147,6 +154,7 @@ class BookProvider(Provider):
             blender=mixer,
             book_repository=book_repository,
             book_reco_session=feed_session_store,
+            discovery_treatment_percent=get_settings().app.discovery_treatment_percent,
         )
 
     @provide

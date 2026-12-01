@@ -19,10 +19,13 @@
         <div id="reco-notices" class="reco-notices" aria-live="polite"></div>
         <div class="book-grid" id="reco-grid"></div>
         <p class="reco-empty" id="reco-empty" hidden>Пока нет рекомендаций.</p>
+        <p id="reco-retry" hidden>
+            <button type="button" class="btn btn-ghost btn-sm">Повторить загрузку рекомендаций</button>
+        </p>
         <div class="scroll-sentinel" id="reco-more"></div>
     </section>
 
-    <section>
+    <section id="popular-section" hidden>
         <h2 class="section-title">🔥 Популярное</h2>
         <div class="book-grid" id="popular-grid"></div>
         <div class="scroll-sentinel" id="popular-more"></div>
@@ -35,32 +38,42 @@
 <script src="{{ url_for('static', path='/js/book-recommendations.js') }}"></script>
 <script>
 (async () => {
-    /* Популярное: cursor-пагинация по encoded_cursor */
-    const popularGrid = document.getElementById("popular-grid");
-    showSkeletons(popularGrid, 4);
+    function startPopularBooks() {
+        const popularGrid = document.getElementById("popular-grid");
+        showSkeletons(popularGrid, 4);
+        document.getElementById("popular-section").hidden = false;
 
-    const popularPager = createCursorPager({
-        sentinel: document.getElementById("popular-more"),
-        async fetchPage(cursor) {
-            const qs = cursor ? `&encoded_cursor=${encodeURIComponent(cursor)}` : "";
-            const data = await apiFetch(`/books?by=popular${qs}`);
-            return { items: data.books, next: data.next, hasNext: data.has_next };
-        },
-        render(items, isFirst) {
-            if (isFirst) popularGrid.innerHTML = "";
-            if (isFirst && !items.length) {
-                popularGrid.innerHTML = emptyState("📚", "Книги пока не добавлены");
-                return;
-            }
-            popularGrid.insertAdjacentHTML("beforeend", items.map(bookCard).join(""));
-        },
-    });
-    popularPager.loadNext();
+        const popularPager = createCursorPager({
+            sentinel: document.getElementById("popular-more"),
+            async fetchPage(cursor) {
+                const qs = cursor ? `&encoded_cursor=${encodeURIComponent(cursor)}` : "";
+                const data = await apiFetch(`/books?by=popular${qs}`);
+                return { items: data.books, next: data.next, hasNext: data.has_next };
+            },
+            render(items, isFirst) {
+                if (isFirst) popularGrid.innerHTML = "";
+                if (isFirst && !items.length) {
+                    popularGrid.innerHTML = emptyState("📚", "Книги пока не добавлены");
+                    return;
+                }
+                popularGrid.insertAdjacentHTML("beforeend", items.map(bookCard).join(""));
+            },
+        });
+        popularPager.loadNext();
+    }
 
-    /* Персональные рекомендации — только для авторизованных */
-    if (!getToken() && !(await refreshAccessToken())) return;
+    const hasCurrentToken = tokenPayload(getToken())?.exp > Date.now() / 1000;
+    if (!hasCurrentToken && !(await refreshAccessToken())) {
+        startPopularBooks();
+        return;
+    }
 
     const interests = await apiFetch("/users/me/interests").catch(() => null);
+    if (!getToken()) {
+        startPopularBooks();
+        return;
+    }
+
     if (interests?.onboarding_pending) {
         const panel = document.getElementById("reader-interests");
         showReaderInterests(panel, interests, () => {

@@ -1,7 +1,8 @@
 from pydantic import BaseModel
 
 from app.product.api.responses.book.preview import BooksPreviewRESP
-from app.product.dto.book.main_reco import BookRecommendationDTO, RecommendationReason
+from app.product.dto.book.exploration_impression import BookExplorationImpressionDTO
+from app.product.dto.book.main_reco import BookRecommendationsDTO, RecommendationReason
 
 REASON_TEXT: dict[RecommendationReason, str] = {
     "new_read_category": "Новинка в категории, которую вы читаете",
@@ -21,25 +22,33 @@ class BookRecoReasonRESP(BaseModel):
 
 class BookMainRecoItemRESP(BooksPreviewRESP):
     reason: BookRecoReasonRESP
+    exploration_impression_token: str | None = None
 
 
 class BooksMainRecoRESP(BaseModel):
     books: list[BookMainRecoItemRESP]
     next_cursor: str | None
- 
+
     @classmethod
     def from_page(
         cls,
-        books: list[BookRecommendationDTO],
-        next_cursor: str | None,
+        page: BookRecommendationsDTO,
+        user_id: int,
     ) -> "BooksMainRecoRESP":
-        return cls(
-            books=[
-                BookMainRecoItemRESP(
-                    **BooksPreviewRESP.from_model(item.book).model_dump(),
-                    reason=BookRecoReasonRESP(code=item.reason, text=REASON_TEXT[item.reason]),
-                )
-                for item in books
-            ],
-            next_cursor=next_cursor,
-        )
+        books = []
+        for item in page.books:
+            token = None
+            if page.exploration_variant and page.session_id and item.exploration_kind:
+                token = BookExplorationImpressionDTO(
+                    user_id=user_id,
+                    session_id=page.session_id,
+                    book_id=item.book.id,
+                    variant=page.exploration_variant,
+                    kind=item.exploration_kind,
+                ).encode()
+            books.append(BookMainRecoItemRESP(
+                **BooksPreviewRESP.from_model(item.book).model_dump(),
+                reason=BookRecoReasonRESP(code=item.reason, text=REASON_TEXT[item.reason]),
+                exploration_impression_token=token,
+            ))
+        return cls(books=books, next_cursor=page.next_cursor)

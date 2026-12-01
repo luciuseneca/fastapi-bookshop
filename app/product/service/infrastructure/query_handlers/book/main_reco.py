@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -11,6 +12,7 @@ from itertools import zip_longest
 from app.shared.service.infrastructure.redis.clients import RedisClient
 from qdrant_client.models import ScoredPoint
 from sqlalchemy import (
+    ColumnElement,
     Row,
     and_,
     func,
@@ -20,10 +22,12 @@ from sqlalchemy import (
 from app.user.db.postgres.repositories.sqlalchemy.customer_interests import (
     CustomerInterestsSQLAlchemyREPO,
 )
+from app.user.db.postgres.models import CustomerEventModel
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
 from app.user.dto.customer.reco_profile import CustomerRecoProfileDTO
 from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
 from app.core.db.postgres import DatabaseHelper
+from app.order.db.models.wishlist import WishlistModel
 from app.product.db.postgres.models.book import BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import (
     BookSQLAlchemyREPO,
@@ -42,6 +46,8 @@ from app.product.dto.book.main_reco import (
     BookRecommendationDTO,
     BookRecommendationsDTO,
     BookRecoPickDTO,
+    ExplorationKind,
+    ExplorationVariant,
     FeedSlot,
     RecommendationReason,
 )
@@ -479,17 +485,94 @@ class BookMainExplorationReco:
             # Растягиваем сид на весь домен ключа детерминированно.
             start_key = random.Random(cursor.seed).getrandbits(63)
 
-        rows = await self._query(start_key, limit, excluded_ids, user_id)
-
-        if not rows:
-            # wrap-around: дошли до конца random_key — начинаем сначала,
-            # excluded_ids защищает от повторов в рамках сессии
-            rows = await self._query(None, limit, excluded_ids, user_id)
+        rows = await self._rotating_query(start_key, limit, excluded_ids, user_id)
 
         ids = [row.id for row in rows]
         next_key = rows[-1].random_key if rows else start_key
 
         return ids, next_key
+
+    async def get_targeted(
+        self,
+        limit: int,
+        cursor: BookMainRecoCursorDTO,
+        excluded_ids: list[int],
+        *,
+        profile: CustomerRecoProfileDTO,
+        purchased_ids: set[int],
+    ) -> tuple[dict[int, ExplorationKind], int | None]:
+        favorites = _favorite_exploration_categories(profile)
+        picks: dict[int, ExplorationKind] = {}
+        if favorites:
+            wishlist_ids = select(WishlistModel.book_id).where(WishlistModel.user_id == profile.user_id)
+            known_books = (
+                select(BookModel.author_id, BookModel.category_id)
+                .where(or_(BookModel.id.in_(purchased_ids), BookModel.id.in_(wishlist_ids)))
+                .subquery()
+            )
+            known_authors = (
+                select(CustomerEventModel.author_id)
+                .where(
+                    CustomerEventModel.user_id == profile.user_id,
+                    CustomerEventModel.author_id.is_not(None),
+                )
+                .union_all(select(known_books.c.author_id))
+            )
+            known_genres = favorites | {
+                int(category_id) for category_id, score in profile.category_scores.items()
+                if score > 0
+            }
+            criteria: list[tuple[ExplorationKind, ColumnElement[bool]]] = [
+                (
+                    "new_author",
+                    and_(
+                        BookModel.category_id.in_(favorites),
+                        BookModel.author_id.not_in(known_authors),
+                    ),
+                ),
+                (
+                    "outside_interests",
+                    and_(
+                        BookModel.category_id.not_in(known_genres),
+                        BookModel.category_id.not_in(select(known_books.c.category_id)),
+                    ),
+                ),
+            ]
+            start_key = random.Random(cursor.seed ^ cursor.page).getrandbits(63)
+            discovery_excluded_ids = list(set(excluded_ids).union(profile.interacted_books))
+            for kind, criterion in criteria[:limit]:
+                rows = await self._rotating_query(
+                    start_key, 1, discovery_excluded_ids, profile.user_id, criterion,
+                )
+                if rows:
+                    picks[rows[0].id] = kind
+
+        missing = limit - len(picks)
+        if not missing:
+            return picks, cursor.exploration_last_random_key
+
+        random_ids, next_key = await self.get(
+            missing, cursor, [*excluded_ids, *picks], user_id=profile.user_id,
+        )
+        picks.update(dict.fromkeys(random_ids, "random"))
+        return picks, next_key
+
+    async def _rotating_query(
+        self,
+        start_key: int,
+        limit: int,
+        excluded_ids: list[int],
+        user_id: int,
+        *criteria: ColumnElement[bool],
+    ) -> list[Row]:
+        rows = await self._query(start_key, limit, excluded_ids, user_id, *criteria)
+        if len(rows) < limit:
+            # Добираем с начала диапазона, сохраняя порядок и исключая повторы.
+            rows.extend(await self._query(
+                None, limit - len(rows), [*excluded_ids, *(row.id for row in rows)],
+                user_id, *criteria,
+            ))
+        return rows
 
     async def _query(
         self,
@@ -497,10 +580,15 @@ class BookMainExplorationReco:
         limit: int,
         excluded_ids: list[int],
         user_id: int,
+        *criteria: ColumnElement[bool],
     ) -> list[Row]:
         stmt = (
             select(BookModel.id, BookModel.random_key)
-            .where(BookModel.is_available.is_(True), book_is_visible_in_recommendations(user_id))
+            .where(
+                BookModel.is_available.is_(True),
+                book_is_visible_in_recommendations(user_id),
+                *criteria,
+            )
         )
 
         if excluded_ids:
@@ -514,6 +602,16 @@ class BookMainExplorationReco:
         async with self._db_helper.session_factory() as session:
             result = await session.execute(stmt)
             return result.all()
+
+
+def _favorite_exploration_categories(profile: CustomerRecoProfileDTO) -> set[int]:
+    return set(profile.top_categories).union(profile.selected_category_ids)
+
+
+def _exploration_variant(user_id: int, treatment_percent: int) -> ExplorationVariant:
+    digest = hashlib.sha256(f"bookshop-exploration-v1:{user_id}".encode()).digest()
+    bucket = int.from_bytes(digest[:8], "big") % 100
+    return "treatment" if bucket < treatment_percent else "control"
 
 
 NEW_RECO_CATEGORY_CAP = 2
@@ -1292,9 +1390,9 @@ class BookPersonalizedReco:
 # Состав страницы фида. Порядок слотов всё равно шаффлится по seed^page,
 # поэтому важны только пропорции — счётчики честнее ручного паттерна.
 SLOT_COUNTS: dict[FeedSlot, int] = {
-    FeedSlot.PERSONALIZED: 8,
-    FeedSlot.POPULAR: 6,
-    FeedSlot.NEW: 4,
+    FeedSlot.PERSONALIZED: 9,
+    FeedSlot.POPULAR: 4,
+    FeedSlot.NEW: 5,
     FeedSlot.EXPLORATION: 2,
 }
 
@@ -1410,6 +1508,7 @@ class BooksMainRecommendationsQH:
         new: BookMainNewReco,
         exploration: BookMainExplorationReco,
         blender: BookMainRecoBlender,
+        discovery_treatment_percent: int = 0,
     ):
         self._user_reco_profile = user_reco_profile
         self._customer_interests = customer_interests
@@ -1421,6 +1520,7 @@ class BooksMainRecommendationsQH:
         self._new_books = new
         self._exploration = exploration
         self._blender = blender
+        self._discovery_treatment_percent = discovery_treatment_percent
 
     async def for_customer(
         self,
@@ -1459,6 +1559,21 @@ class BooksMainRecommendationsQH:
 
         impressed_ids = await self._book_reco_session.get_impressions(user_id)
 
+        treatment_percent = self._discovery_treatment_percent
+        exploration_variant = (
+            _exploration_variant(user_id, treatment_percent)
+            if _favorite_exploration_categories(user_reco_profile)
+            else None
+        )
+        exploration = (
+            self._exploration.get_targeted(
+                EXPLORATION_LIMIT, cursor, excluded_ids, profile=user_reco_profile,
+                purchased_ids=purchased_ids,
+            )
+            if exploration_variant == "treatment"
+            else self._exploration.get(EXPLORATION_LIMIT, cursor, excluded_ids, user_id=user_id)
+        )
+
         results = await asyncio.gather(
             self._personalized.get(
                 user_id, PERSONALIZED_LIMIT, cursor, user_reco_profile,
@@ -1468,7 +1583,7 @@ class BooksMainRecommendationsQH:
             self._new_books.get(
                 NEW_LIMIT, cursor, user_reco_profile, excluded_ids, impressed_ids, feedback=feedback,
             ),
-            self._exploration.get(EXPLORATION_LIMIT, cursor, excluded_ids, user_id=user_id),
+            exploration,
             return_exceptions=True,
         )
 
@@ -1489,7 +1604,7 @@ class BooksMainRecommendationsQH:
             )),
             ([], unchanged_popular_cursor, False),
             ([], cursor.new_last_id),
-            ([], cursor.exploration_last_random_key),
+            ((), cursor.exploration_last_random_key),
         )
 
         safe_results = []
@@ -1514,8 +1629,21 @@ class BooksMainRecommendationsQH:
             (personalized_ids, personalized_state),
             (popular_ids, popular_cursor, used_popularity_stats),
             (new_ids, new_cursor),
-            (exploration_ids, exploration_cursor),
+            (exploration_candidates, exploration_cursor),
         ) = safe_results
+
+        if exploration_variant == "treatment":
+            exploration_kinds: dict[int, ExplorationKind] = dict(exploration_candidates)
+        else:
+            exploration_kinds = dict.fromkeys(exploration_candidates, "random")
+        exploration_ids = list(exploration_kinds)
+        experiment_variant = exploration_variant if 0 < treatment_percent < 100 else None
+        if experiment_variant is not None or exploration_variant == "treatment":
+            # Сохраняем источник открытия при совпадении с кандидатами других источников.
+            reserved = set(exploration_ids)
+            personalized_ids = [book_id for book_id in personalized_ids if book_id not in reserved]
+            popular_ids = [book_id for book_id in popular_ids if book_id not in reserved]
+            new_ids = [book_id for book_id in new_ids if book_id not in reserved]
 
         logger.info(
             "Feed sources: personalized=%d popular=%d new=%d exploration=%d",
@@ -1562,6 +1690,9 @@ class BooksMainRecommendationsQH:
                     has_vector=bool(user_reco_profile.vector),
                     used_popularity_stats=used_popularity_stats,
                 ),
+                exploration_kind=(
+                    exploration_kinds[pick.book_id] if pick.source is FeedSlot.EXPLORATION else None
+                ),
             )
             for pick in picks if pick.book_id in book_map
         ]
@@ -1590,4 +1721,6 @@ class BooksMainRecommendationsQH:
         return BookRecommendationsDTO(
             books=books,
             next_cursor=next_cursor_obj.encode() if books else None,
+            exploration_variant=experiment_variant,
+            session_id=cursor.session_id,
         )

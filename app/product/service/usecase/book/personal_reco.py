@@ -62,6 +62,7 @@ class BookPersonalRecoForCustomerUC:
                     category_id=category_id,
                     author_id=author_id,
                     weight=event_weight,
+                    created_at=event.occurred_at,
                 )
                 await self.user_event_repository.save(
                     user_db_event

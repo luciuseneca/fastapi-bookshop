@@ -2,7 +2,39 @@
 
 const BOOK_RECOMMENDATIONS = "/books/main/recommendations";
 const HIDDEN_RECOMMENDATIONS = `${BOOK_RECOMMENDATIONS}/hidden`;
+const EXPLORATION_IMPRESSIONS = `${BOOK_RECOMMENDATIONS}/exploration/impressions`;
 const RECO_UNDO_MS = 8000;
+
+function observeExplorationImpressions() {
+    const pending = new WeakMap();
+    const visibility = new IntersectionObserver(entries => {
+        const tokens = [];
+        for (const { target, intersectionRatio } of entries) {
+            if (intersectionRatio < 0.5 || target.hidden || !pending.has(target)) continue;
+            tokens.push(pending.get(target));
+            pending.delete(target);
+            visibility.unobserve(target);
+        }
+        for (let offset = 0; offset < tokens.length; offset += 20) {
+            apiFetch(EXPLORATION_IMPRESSIONS, {
+                method: "POST",
+                json: { tokens: tokens.slice(offset, offset + 20) },
+                keepalive: true,
+            }).catch(() => {});
+        }
+    }, { threshold: 0.5 });
+
+    return {
+        observe(card, token) {
+            pending.set(card, token);
+            visibility.observe(card);
+        },
+        unobserve(card) {
+            pending.delete(card);
+            visibility.unobserve(card);
+        },
+    };
+}
 
 function startBookRecommendations() {
     const section = document.getElementById("reco-section");
@@ -10,27 +42,45 @@ function startBookRecommendations() {
     const grid = document.getElementById("reco-grid");
     const empty = document.getElementById("reco-empty");
     const notices = document.getElementById("reco-notices");
+    const retry = document.getElementById("reco-retry");
     const hidden = new Set();
+    const impressions = observeExplorationImpressions();
     let hasNext = true;
 
     function updateEmpty() {
         empty.hidden = hasNext || Boolean(grid.querySelector(".book-card:not([hidden])"));
     }
 
+    section.hidden = false;
     const pager = createCursorPager({
         sentinel: document.getElementById("reco-more"),
         async fetchPage(cursor) {
             const qs = cursor ? `?encoded_cursor=${encodeURIComponent(cursor)}` : "";
-            const data = await apiFetch(`${BOOK_RECOMMENDATIONS}${qs}`);
-            hasNext = Boolean(data.next_cursor) && data.books.length > 0;
-            return { items: data.books, next: data.next_cursor, hasNext };
+            try {
+                const data = await apiFetch(`${BOOK_RECOMMENDATIONS}${qs}`);
+                hasNext = Boolean(data.next_cursor) && data.books.length > 0;
+                return { items: data.books, next: data.next_cursor, hasNext };
+            } catch (error) {
+                if (!cursor) retry.hidden = false;
+                throw error;
+            }
         },
         render(items) {
             const visible = items.filter(book => !hidden.has(book.id));
+            const firstNewCard = grid.childElementCount;
             grid.insertAdjacentHTML("beforeend", visible.map(bookCard).join(""));
-            section.hidden = false;
+            visible.forEach((book, index) => {
+                if (book.exploration_impression_token) {
+                    impressions.observe(grid.children[firstNewCard + index], book.exploration_impression_token);
+                }
+            });
+            retry.hidden = true;
             updateEmpty();
         },
+    });
+    retry.querySelector("button").addEventListener("click", () => {
+        retry.hidden = true;
+        pager.loadNext();
     });
 
     function showUndo(card, button, bookId) {
@@ -49,6 +99,7 @@ function startBookRecommendations() {
 
         function expire() {
             notice.remove();
+            impressions.unobserve(card);
             card.remove();
         }
 

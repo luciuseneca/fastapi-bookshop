@@ -298,19 +298,25 @@ def test_diversified_pick_fills_when_caps_too_strict():
 
 def test_blender_full_sources_respects_slot_counts():
     slots = BookBlenderSlotsDTO(
-        personalized=list(range(100, 108)),
+        personalized=list(range(100, 110)),
         popular=list(range(200, 206)),
-        new=list(range(300, 304)),
+        new=list(range(300, 306)),
         exploration=list(range(400, 402)),
     )
 
     result = BookMainRecoBlender().mix(slots, seed=42, page=0)
 
-    assert len(result) == sum(SLOT_COUNTS.values())
+    assert len(result) == 20
     assert len({pick.book_id for pick in result}) == len(result)
-    for source, start in zip(FeedSlot, (100, 200, 300, 400)):
+    expected = {
+        FeedSlot.PERSONALIZED: (100, 9),
+        FeedSlot.POPULAR: (200, 4),
+        FeedSlot.NEW: (300, 5),
+        FeedSlot.EXPLORATION: (400, 2),
+    }
+    for source, (start, count) in expected.items():
         picks = [pick for pick in result if pick.source is source]
-        assert len(picks) == SLOT_COUNTS[source]
+        assert len(picks) == count
         assert all(start <= pick.book_id < start + 100 for pick in picks)
 
 
@@ -461,3 +467,73 @@ def test_blender_deterministic_by_seed_and_page():
 
     blender = BookMainRecoBlender()
     assert blender.mix(slots, seed=9, page=1) == blender.mix(slots, seed=9, page=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "percent,user_id,has_interests,variant,targeted",
+    [
+        (50, 1, True, "treatment", True),
+        (50, 3, True, "control", False),
+        (50, 1, False, None, False),
+        (0, 1, True, None, False),
+        (100, 3, True, None, True),
+    ],
+)
+async def test_exploration_experiment_reserves_actual_discovery_books(
+    percent, user_id, has_interests, variant, targeted,
+):
+    profile = CustomerRecoProfileDTO(
+        user_id=user_id, top_categories=[], top_authors=[], category_scores={},
+        author_scores={}, recent_searches=[], interacted_books=[],
+    )
+    now = datetime.now(timezone.utc)
+    books = {
+        i: SimpleNamespace(id=i, category_id=9, created_at=now, total_sales=1)
+        for i in (7, 8, 9)
+    }
+    discovery_kinds = {7: "new_author", 8: "outside_interests"}
+    exploration = Mock(
+        get=AsyncMock(return_value=([7, 8], 321)),
+        get_targeted=AsyncMock(return_value=(discovery_kinds, None)),
+    )
+    qh = BooksMainRecommendationsQH(
+        user_reco_profile=Mock(get=AsyncMock(return_value=profile)),
+        customer_interests=Mock(get=AsyncMock(return_value=(False, [9] if has_interests else []))),
+        feedback=Mock(for_customer=AsyncMock(return_value=BookRecoFeedbackDTO())),
+        book_repository=Mock(
+            get_purchased_ids_for_customer=AsyncMock(return_value=set()),
+            get_preview_by_ids=AsyncMock(side_effect=lambda ids: [books[i] for i in ids]),
+        ),
+        book_reco_session=Mock(
+            ensure_new_session_allowed=AsyncMock(),
+            get_impressions=AsyncMock(return_value=set()),
+            new_session_id=Mock(return_value="discovery-session"),
+            add=AsyncMock(),
+            add_impressions=AsyncMock(),
+        ),
+        personalized=Mock(get=AsyncMock(
+            return_value=([7], BookPersonalizedRecoStatusDTO("vector", 0, 0)),
+        )),
+        popular=Mock(get=AsyncMock(return_value=([8], None, False))),
+        new=Mock(get=AsyncMock(return_value=([9], 9))),
+        exploration=exploration,
+        blender=BookMainRecoBlender(),
+        discovery_treatment_percent=percent,
+    )
+
+    page = await qh.for_customer(user_id)
+    assert page.exploration_variant == variant
+    assert page.session_id == "discovery-session"
+    assert {item.book.id for item in page.books} == {7, 8, 9}
+    if targeted:
+        exploration.get.assert_not_awaited()
+        exploration.get_targeted.assert_awaited_once()
+    else:
+        exploration.get.assert_awaited_once()
+        exploration.get_targeted.assert_not_awaited()
+
+    if variant or targeted:
+        actual = {item.book.id: item.exploration_kind for item in page.books if item.exploration_kind}
+        assert actual == (discovery_kinds if targeted else {7: "random", 8: "random"})
+        assert {item.reason for item in page.books if item.exploration_kind} == {"exploration"}

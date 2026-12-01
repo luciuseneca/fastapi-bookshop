@@ -12,6 +12,8 @@ from app.product.db.postgres.models.book import BookModel
 from app.product.exception.book.invalid_reco_cursor import InvalidRecoCursorEXC
 
 PersonalizedMode = Literal["vector", "collaborative"]
+ExplorationVariant = Literal["control", "treatment"]
+ExplorationKind = Literal["random", "new_author", "outside_interests"]
 RecommendationReason = Literal[
     "new_read_category", "new_selected_category", "new",
     "popular", "personalized", "exploration", "store_selection",
@@ -158,9 +160,12 @@ class BookRecoPickDTO:
 class BookRecommendationDTO:
     book: BookModel
     reason: RecommendationReason
+    exploration_kind: ExplorationKind | None = None
 
 
 @dataclass(slots=True)
 class BookRecommendationsDTO:
     books: list[BookRecommendationDTO]
     next_cursor: str | None
+    exploration_variant: ExplorationVariant | None = None
+    session_id: str | None = None
