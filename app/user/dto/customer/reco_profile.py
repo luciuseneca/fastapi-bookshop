@@ -13,9 +13,9 @@ class CustomerRecoProfileDTO:
     recent_searches: list[str]
     interacted_books: list[int]
 
-    # Купленные книги — исключаются из персональных рекомендаций
-    purchased_books: list[int] = field(default_factory=list)
-
     vector: list[float] | None = None
 
     selected_category_ids: list[int] = field(default_factory=list)
+
+    positive_book_weights: dict[int, float] = field(default_factory=dict)
+    negative_rating_scores: dict[int, float] = field(default_factory=dict)

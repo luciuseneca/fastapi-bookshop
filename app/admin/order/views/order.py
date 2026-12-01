@@ -162,6 +162,7 @@ class PaymentAdmin(ModelView, model=PaymentModel):
     column_labels = {
         PaymentModel.order_id: "order ID",
         PaymentModel.transaction_id: "transaction ID",
+        PaymentModel.paid_at: "paid at",
         PaymentModel.created_at: "created at",
         PaymentModel.updated_at: "updated at",
     }
@@ -177,6 +178,7 @@ class PaymentAdmin(ModelView, model=PaymentModel):
         PaymentModel.method,
         PaymentModel.status,
         PaymentModel.transaction_id,
+        PaymentModel.paid_at,
         PaymentModel.created_at,
         PaymentModel.updated_at,
     ]

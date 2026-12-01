@@ -1,12 +1,9 @@
 import logging
 from app.user.api.events.customer.personal_reco import CustomerPersonalRecoEVENT
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.taskiq.schedules.customer.base import ICustomerSchedulesPublisher
-from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfileCache, CustomerRecoKeys
-from app.core.config.user.customer.personal_book_reco import VECTOR_FLAG_TTL
+from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.shared.service.infrastructure.redis.clients import RedisClient
 from app.user.db.postgres.models import (
     CUSTOMER_EVENT_WEIGHTS,
     CustomerEventENUM,
@@ -16,22 +13,18 @@ from app.shared.service.infrastructure.redis.clients import RedisClient
 
 logger = logging.getLogger(__name__)
 
-EVENT_VERSION_TTL = 86400 * 30 # 30 days
-
 class BookPersonalRecoForCustomerUC:
     def __init__(
         self,
         redis: RedisClient,
-        user_profile_cache: CustomerPersonalBooksRecoProfileCache,
+        profile_refresh: CustomerRecoProfileRefresh,
         transaction: SQLAlchemyTransaction,
         book_repository: BookSQLAlchemyREPO,
         user_event_repository: CustomerEventSQLAlchemyREPO,
-        schedule_publisher: ICustomerSchedulesPublisher,
     ):
         self._redis = redis
         self._transaction = transaction
-        self._schedule_publisher = schedule_publisher
-        self.user_profile_cache = user_profile_cache
+        self._profile_refresh = profile_refresh
         self.book_repository = book_repository
         self.user_event_repository = user_event_repository
  
@@ -86,21 +79,7 @@ class BookPersonalRecoForCustomerUC:
             )
             raise
 
-        try:
-            await self.user_profile_cache.invalidate(event.user_id)
-        except Exception:
-            logger.exception(
-                "Failed to invalidate profile cache",
-                extra={"user_id": event.user_id},
-            )
-
-        try:
-            await self._update_customer_reco_profile(event.user_id)
-        except Exception:
-            logger.exception(
-                "Failed to schedule vector update",
-                extra={"user_id": event.user_id},
-            )
+        await self._profile_refresh.after_events_saved(event.user_id)
 
     async def _is_duplicate_view(self, event: CustomerPersonalRecoEVENT) -> bool:
         """Проверяет, является ли событие VIEW по книге дубликатом.
@@ -213,45 +192,3 @@ class BookPersonalRecoForCustomerUC:
             
             weight = (rating_value - 3.0) * 0.75
         return weight
-
-    async def _update_customer_reco_profile(self, user_id: int) -> None:
-        """
-            Обновляет счётчик версии рекомендаций пользователя и ставит флаг ожидания.
-
-            Увеличивает ключ версии в Redis, пытается установить временный флаг pending
-            для обозначения необходимости пересчёта векторных рекомендаций. Если флаг
-            устанавливается впервые — планирует отложенную задачу обновления вектора.
-            Если флаг уже существует — продлевает его TTL; при неудаче продления
-            логирует предупреждение.
-        """
-
-        version_key = CustomerRecoKeys.version(user_id)
-        pending_key = CustomerRecoKeys.pending(user_id)
-
-        await self._redis.string.incr(version_key)
-        await self._redis.key.expire(version_key, EVENT_VERSION_TTL)
-
-        is_new = await self._redis.string.add(
-            pending_key,
-            1,
-            ex=VECTOR_FLAG_TTL,
-            nx=True,
-        )
-
-        if is_new:
-            logger.info("Starting user recommendation profile update...")
-
-            await self._schedule_publisher.update_customer_reco_profile(
-                user_id=user_id
-            )
-        else:
-            extended = await self._redis.key.expire(
-                pending_key,
-                VECTOR_FLAG_TTL,
-            )
-
-            if not extended:
-                logger.warning(
-                    "Failed to extend pending flag ttl",
-                    extra={"user_id": user_id},
-                )

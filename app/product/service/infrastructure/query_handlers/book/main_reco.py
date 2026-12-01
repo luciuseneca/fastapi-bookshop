@@ -76,7 +76,7 @@ WIDE_CANDIDATE_MULTIPLIER = 10
 
 # --- холодный фид (нет вектора / нет статистики популярности) ---
 
-COLD_CANDIDATES_CACHE_KEY = "book_reco:cold_candidates:v2"
+COLD_CANDIDATES_CACHE_KEY = "book_reco:cold_candidates:v3"
 COLD_CANDIDATES_TTL = 600  # пул общий для всех холодных пользователей
 COLD_POOL_BY_SALES = 200
 COLD_POOL_BY_NEWEST = 100
@@ -388,7 +388,7 @@ class BookColdCandidatesProvider:
             BookModel.category_id,
             BookModel.author_id,
             BookModel.rating,
-            BookModel.sum_ratings,
+            BookModel.total_ratings,
             BookModel.total_sales,
         ).where(BookModel.is_available.is_(True))
 
@@ -423,12 +423,12 @@ class BookColdCandidatesProvider:
         rated = [
             float(row.rating)
             for row in rows
-            if row.rating is not None and (row.sum_ratings or 0) > 0
+            if row.rating is not None and (row.total_ratings or 0) > 0
         ]
         global_mean = sum(rated) / len(rated) if rated else 0.0
 
         def bayes(row: Row) -> float:
-            votes = float(row.sum_ratings or 0)
+            votes = float(row.total_ratings or 0)
             rating = float(row.rating or 0.0)
             return (
                 (BAYES_RATING_SMOOTHING * global_mean + rating * votes)
@@ -550,6 +550,9 @@ class BookMainNewReco:
         elif profile.top_categories:
             stmt = stmt.where(BookModel.category_id.in_(interests.union(profile.top_categories)))
 
+        if excluded_ids:
+            stmt = stmt.where(BookModel.id.not_in(excluded_ids))
+
         if cursor.new_last_id is not None:
             stmt = stmt.where(BookModel.id < cursor.new_last_id)
 
@@ -557,10 +560,7 @@ class BookMainNewReco:
 
         async with self._db_helper.session_factory() as session:
             result = await session.execute(stmt)
-            rows = result.all()
-
-        excluded = set(excluded_ids)
-        candidates = [row for row in rows if row.id not in excluded]
+            candidates = result.all()
 
         # Сэмплируем внутри окна свежести, а не берём детерминированный
         # топ-limit: при статичном каталоге "новинки" иначе никогда
@@ -653,6 +653,9 @@ class BookMainPopularReco:
             )
         )
 
+        if excluded_ids:
+            stmt = stmt.where(BookModel.id.not_in(excluded_ids))
+
         if (
             cursor.popular_last_score is not None
             and cursor.popular_last_book_id is not None
@@ -674,19 +677,14 @@ class BookMainPopularReco:
 
         async with self._db_helper.session_factory() as session:
             result = await session.execute(stmt)
-            rows = result.all()
+            candidates = result.all()
 
-        if not rows and cursor.popular_last_score is None:
-            # Статистики популярности ещё нет (job не отработал / холодная база) —
-            # фолбэк на топ продаж, иначе источник молча пустеет
-            logger.info("Popular: no popularity stats, falling back to total_sales")
+        if not candidates and cursor.popular_last_score is None:
+            logger.info("Popular: no eligible books with popularity stats, falling back to total_sales")
             ids = await self._fallback_top_sales(
                 limit, cursor, set(excluded_ids) | feedback.hidden_ids
             )
             return ids, None, False
-
-        excluded = set(excluded_ids)
-        candidates = [row for row in rows if row.id not in excluded]
 
         if not candidates:
             return [], None, False
@@ -731,6 +729,8 @@ PAGES_PER_ECHELON = 3
 SIMILAR_CUSTOMERS_LIMIT = 50
 
 PERSONALIZED_QDRANT_OFFSET_LIMIT = 200
+LOW_RATING_SIMILARITY_THRESHOLD = 0.60
+MAX_LOW_RATING_PENALTY = 0.25
 
 class BookPersonalizedReco:
     def __init__(
@@ -758,14 +758,6 @@ class BookPersonalizedReco:
     ) -> tuple[list[int], BookPersonalizedRecoStatusDTO]:
         impressed_ids = impressed_ids or set()
 
-        # Купленное не рекомендуем: после покупки вектор пользователя
-        # смещается к этой книге сильнее всего (вес purchase = 3.0),
-        # и без исключения она возвращается в топ рекомендаций.
-        if profile.purchased_books:
-            excluded_ids = list(dict.fromkeys(
-                [*excluded_ids, *profile.purchased_books]
-            ))
-
         vector = profile.vector
 
         if not vector:
@@ -784,24 +776,27 @@ class BookPersonalizedReco:
 
         excluded_ids = list(dict.fromkeys([*excluded_ids, *feedback.hidden_ids]))
 
-        if cursor.personalized_offset >= PERSONALIZED_QDRANT_OFFSET_LIMIT \
-            or cursor.personalized_mode == "collaborative":
-                return await self._fallback_to_collaborative(
-                    user_id=user_id,
-                    vector=vector,
-                    limit=limit,
-                    cursor=cursor,
-                    excluded_ids=excluded_ids,
-                    impressed_ids=impressed_ids,
-                    selected_category_ids=profile.selected_category_ids,
-                    feedback=feedback,
-                    personalized_offset=PERSONALIZED_QDRANT_OFFSET_LIMIT,
-                )
+        if (
+            cursor.personalized_offset >= PERSONALIZED_QDRANT_OFFSET_LIMIT
+            or cursor.personalized_mode == "collaborative"
+        ):
+            return await self._fallback_to_collaborative(
+                user_id=user_id,
+                vector=vector,
+                limit=limit,
+                cursor=cursor,
+                excluded_ids=excluded_ids,
+                impressed_ids=impressed_ids,
+                profile=profile,
+                feedback=feedback,
+                personalized_offset=PERSONALIZED_QDRANT_OFFSET_LIMIT,
+            )
 
         points = await self._books_qdrant.recommendations_for_customer_profile(
             vector=vector,
             limit=limit * WIDE_CANDIDATE_MULTIPLIER,
             exclude_ids=excluded_ids or None,
+            with_vectors=bool(profile.negative_rating_scores),
         )
 
         if len(points) < limit:
@@ -812,12 +807,17 @@ class BookPersonalizedReco:
                 cursor=cursor,
                 excluded_ids=excluded_ids,
                 impressed_ids=impressed_ids,
-                selected_category_ids=profile.selected_category_ids,
+                profile=profile,
                 feedback=feedback,
                 personalized_offset=cursor.personalized_offset,
             )
 
-        points = self._rerank(points, profile, feedback=feedback)
+        rating_multipliers = await self._low_rating_multipliers(
+            points, profile.negative_rating_scores,
+        )
+        points = self._rerank(
+            points, profile, feedback=feedback, rating_multipliers=rating_multipliers,
+        )
 
         ids = self._weighted_diversify(
             points,
@@ -843,7 +843,7 @@ class BookPersonalizedReco:
         cursor: BookMainRecoCursorDTO,
         excluded_ids: list[int],
         impressed_ids: set[int],
-        selected_category_ids: list[int],
+        profile: CustomerRecoProfileDTO,
         feedback: BookRecoFeedbackDTO,
         personalized_offset: int,
     ) -> tuple[list[int], BookPersonalizedRecoStatusDTO]:
@@ -859,7 +859,7 @@ class BookPersonalizedReco:
             limit=limit,
             exclude_ids=excluded_ids,
             impressed_ids=impressed_ids,
-            selected_category_ids=selected_category_ids,
+            profile=profile,
             feedback=feedback,
             seed=cursor.seed ^ cursor.page,
             collaborative_offset=cursor.collaborative_offset,
@@ -878,7 +878,7 @@ class BookPersonalizedReco:
         limit: int,
         exclude_ids: list[int],
         impressed_ids: set[int],
-        selected_category_ids: list[int],
+        profile: CustomerRecoProfileDTO,
         feedback: BookRecoFeedbackDTO,
         seed: int,
         collaborative_offset: int,
@@ -920,7 +920,7 @@ class BookPersonalizedReco:
             top_categories_slice = ranked_categories[:ECHELON_SIZE]
 
         top_categories = list(dict.fromkeys(
-            [cid for cid, _ in top_categories_slice] + selected_category_ids
+            [cid for cid, _ in top_categories_slice] + profile.selected_category_ids
         ))
 
         points = await self._books_qdrant.recommendations_for_customer_profile(
@@ -928,14 +928,23 @@ class BookPersonalizedReco:
             limit=limit * WIDE_CANDIDATE_MULTIPLIER,
             exclude_ids=exclude_ids,
             category_ids=top_categories,
+            with_vectors=bool(profile.negative_rating_scores),
         )
 
-        interests = set(selected_category_ids)
+        rating_multipliers = await self._low_rating_multipliers(points, profile.negative_rating_scores)
+        if rating_multipliers:
+            points = sorted(
+                points,
+                key=lambda point: max(point.score, 0.0) * rating_multipliers.get(int(point.id), 1.0),
+                reverse=True,
+            )
+        interests = set(profile.selected_category_ids)
         weights = [
             max(p.score, 0.0)
             * (IMPRESSION_PENALTY if int(p.id) in impressed_ids else 1.0)
             * (1 + INTEREST_CATEGORY_BOOST if (p.payload or {}).get("category_id") in interests else 1)
             * feedback.weight((p.payload or {}).get("author_id"), (p.payload or {}).get("category_id"))
+            * rating_multipliers.get(int(p.id), 1.0)
             for p in points
         ]
         sampled = _weighted_sample(
@@ -961,6 +970,43 @@ class BookPersonalizedReco:
 
         return result
 
+    async def _low_rating_multipliers(
+        self,
+        points: list[ScoredPoint],
+        negative_rating_scores: dict[int, float],
+    ) -> dict[int, float]:
+        if not points or not negative_rating_scores:
+            return {}
+
+        rated_points = await self._books_qdrant.get(
+            point_ids=list(negative_rating_scores),
+            with_payload=False,
+            with_vectors=True,
+        )
+        references: list[tuple[list[float], float]] = []
+        for rated in rated_points:
+            if rated.vector and (norm := math.hypot(*rated.vector)):
+                unit_vector = [value / norm for value in rated.vector]
+                references.append((unit_vector, negative_rating_scores[int(rated.id)]))
+
+        multipliers: dict[int, float] = {}
+        for point in points:
+            severity = negative_rating_scores.get(int(point.id), 0.0)
+            if references and point.vector and (norm := math.hypot(*point.vector)):
+                for vector, rating_severity in references:
+                    similarity = math.sumprod(point.vector, vector) / norm
+                    proximity = (
+                        (similarity - LOW_RATING_SIMILARITY_THRESHOLD)
+                        / (1 - LOW_RATING_SIMILARITY_THRESHOLD)
+                    )
+                    severity = max(severity, rating_severity * min(proximity, 1.0))
+
+            if severity > 0:
+                # Берём максимум, чтобы похожие отрицательные примеры не складывались в запрет.
+                multipliers[int(point.id)] = 1 - MAX_LOW_RATING_PENALTY * severity
+
+        return multipliers
+
     @staticmethod
     def _rerank(
         points: list[ScoredPoint],
@@ -969,10 +1015,12 @@ class BookPersonalizedReco:
         author_boost: float = 0.10,
         *,
         feedback: BookRecoFeedbackDTO = BookRecoFeedbackDTO(),
+        rating_multipliers: dict[int, float] | None = None,
     ) -> list[ScoredPoint]:
         top_cats = set(profile.top_categories[:3])
         top_authors = set(profile.top_authors[:3])
         interests = set(profile.selected_category_ids)
+        rating_multipliers = rating_multipliers or {}
 
         reranked = []
         for point in points:
@@ -986,6 +1034,7 @@ class BookPersonalizedReco:
                 multiplier += INTEREST_CATEGORY_BOOST
             if point.score > 0:
                 multiplier *= feedback.weight(payload.get("author_id"), payload.get("category_id"))
+                multiplier *= rating_multipliers.get(int(point.id), 1.0)
 
             reranked.append(
                 point.model_copy(update={"score": point.score * multiplier})
@@ -1214,12 +1263,12 @@ class BookPersonalizedReco:
             .limit(limit * CANDIDATE_MULTIPLIER)
         )
 
+        if excluded_ids:
+            stmt = stmt.where(BookModel.id.not_in(excluded_ids))
+
         async with self._db_helper.session_factory() as session:
             result = await session.execute(stmt)
-            rows = result.all()
-
-        excluded = set(excluded_ids)
-        candidates = [row for row in rows if row.id not in excluded]
+            candidates = result.all()
 
         # Вес по позиции, а не срез топа — иначе каждая сессия
         # видит одни и те же первые limit книг
@@ -1405,6 +1454,8 @@ class BooksMainRecommendationsQH:
             user_reco_profile, selected_category_ids=selected_category_ids
         )
         feedback = await self._feedback.for_customer(user_id)
+        purchased_ids = await self._book_repo.get_purchased_ids_for_customer(user_id)
+        excluded_ids = list(set(excluded_ids) | purchased_ids)
 
         impressed_ids = await self._book_reco_session.get_impressions(user_id)
 
@@ -1485,7 +1536,8 @@ class BooksMainRecommendationsQH:
             seed=cursor.seed,
             page=cursor.page,
         )
-        picks = [pick for pick in picks if pick.book_id not in feedback.hidden_ids]
+        blocked_ids = purchased_ids | feedback.hidden_ids
+        picks = [pick for pick in picks if pick.book_id not in blocked_ids]
 
         if not picks:
             return BookRecommendationsDTO(books=[], next_cursor=None)

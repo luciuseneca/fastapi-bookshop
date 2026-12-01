@@ -1,6 +1,8 @@
 from datetime import timedelta
+from decimal import Decimal
 from sqlalchemy import (
     Select,
+    case,
     delete,
     func,
 )
@@ -25,12 +27,14 @@ from app.shared.api.requests.cursor_pagintaion import (
 )
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
 from app.shared.dto.cursor_pagination import CursorPaginationDTO
+from app.order.db.models.order import OrderItemModel, OrderModel, PaymentModel, PaymentStatusENUM
 from app.order.db.models.wishlist import WishlistModel
 
 # Размер скользящего окна "Популярного": суммируем дневные popularity_score
 # за последние N дней. Один всплеск активности держит книгу в выдаче N дней,
 # а тихий день не обнуляет всю подборку (как было с одним "последним" срезом).
 POPULARITY_WINDOW_DAYS = 7
+POPULARITY_WEIGHT_SALES = Decimal("0.60")
 
 
 def popularity_window_subquery():
@@ -46,16 +50,21 @@ def popularity_window_subquery():
         func.max(BookPopularityStatsModel.stat_date)
         - timedelta(days=POPULARITY_WINDOW_DAYS - 1)
     ).scalar_subquery()
+    # Старые срезы считали неоплаченные заказы, сохранив вес остальных сигналов.
+    daily_score = BookPopularityStatsModel.popularity_score - case(
+        (BookPopularityStatsModel.sales_by_payment_date, 0),
+        else_=BookPopularityStatsModel.sales * POPULARITY_WEIGHT_SALES,
+    )
+    window_score = func.sum(daily_score)
 
     return (
         select(
             BookPopularityStatsModel.book_id,
-            func.sum(
-                BookPopularityStatsModel.popularity_score
-            ).label("popularity_score"),
+            window_score.label("popularity_score"),
         )
         .where(BookPopularityStatsModel.stat_date >= window_start)
         .group_by(BookPopularityStatsModel.book_id)
+        .having(window_score > 0)
         .subquery("popularity_window")
     )
 
@@ -67,6 +76,16 @@ class BookSQLAlchemyREPO(BaseSQLAlchemyREPO[BookModel]):
             model=BookModel
         )
         self._paginator = BookSQLAlchemyCursorPaginator(session=session)
+
+    async def get_purchased_ids_for_customer(self, user_id: int) -> set[int]:
+        stmt = (
+            select(OrderItemModel.book_id)
+            .join(OrderModel, OrderModel.id == OrderItemModel.order_id)
+            .join(PaymentModel, PaymentModel.order_id == OrderModel.id)
+            .where(OrderModel.user_id == user_id, PaymentModel.status == PaymentStatusENUM.SUCCESS)
+            .distinct()
+        )
+        return set(await self.session.scalars(stmt))
 
     def _with_relations(self, stmt: Select) -> Select:
         return stmt.options(

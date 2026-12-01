@@ -1,8 +1,10 @@
+from datetime import datetime
 from decimal import Decimal
 from enum import Enum as PyEnum
 from typing import Optional
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     ForeignKey,
     Integer,
     Numeric,
@@ -100,6 +102,11 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
         unique=True,
         index=True,
         nullable=True,
+    )
+
+    paid_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
     )
 
     # foreign keys

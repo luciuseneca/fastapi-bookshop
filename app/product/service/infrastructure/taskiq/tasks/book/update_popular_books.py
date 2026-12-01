@@ -6,22 +6,28 @@ from datetime import (
 )
 from decimal import Decimal
 from sqlalchemy import (
+    Date,
+    cast,
     or_,
     select,
     func,
 )
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel
-from app.order.db.models.order import OrderItemModel
+from app.order.db.models.order import OrderItemModel, PaymentModel, PaymentStatusENUM
 from app.order.db.models.wishlist import WishlistModel
 from app.product.db.postgres.models.book import BookModel, BookPopularityStatsModel
 from app.product.db.postgres.models.review import ReviewModel
+from app.product.db.postgres.repositories.sqlalchemy.book import (
+    POPULARITY_WEIGHT_SALES,
+    POPULARITY_WINDOW_DAYS,
+)
 from app.core.db.postgres import db_helper
 from app.shared.service.infrastructure.taskiq.broker import taskiq_broker
 
 logger = logging.getLogger(__name__)
 
-POPULARITY_WEIGHT_SALES = Decimal("0.60")
 POPULARITY_WEIGHT_WISHLIST = Decimal("0.30")
 POPULARITY_WEIGHT_REVIEWS = Decimal("0.05")
 POPULARITY_WEIGHT_RATING  = Decimal("0.05")
@@ -35,6 +41,60 @@ POPULARITY_WEIGHT_VIEWS = Decimal("0.10")
 POPULARITY_BATCH_SIZE = 1000
 
 
+def _confirmed_sales_by_book_and_day(start: datetime, end: datetime):
+    stat_date = cast(func.timezone("UTC", PaymentModel.paid_at), Date)
+    return (
+        select(
+            OrderItemModel.book_id,
+            stat_date.label("stat_date"),
+            func.count().label("sales"),
+        )
+        .join(PaymentModel, PaymentModel.order_id == OrderItemModel.order_id)
+        .where(
+            PaymentModel.status == PaymentStatusENUM.SUCCESS,
+            PaymentModel.paid_at >= start,
+            PaymentModel.paid_at < end,
+        )
+        .group_by(OrderItemModel.book_id, stat_date)
+        .subquery()
+    )
+
+
+async def _refresh_earlier_sales(session: AsyncSession, start: datetime, end: datetime) -> None:
+    """Дошедшие после суточного расчёта оплаты дополняют срез своего дня."""
+    sales = _confirmed_sales_by_book_and_day(start, end)
+    stats = BookPopularityStatsModel
+    upsert = insert(stats).from_select(
+        ["book_id", "stat_date", "sales", "popularity_score", "sales_by_payment_date"],
+        select(
+            sales.c.book_id,
+            sales.c.stat_date,
+            sales.c.sales,
+            sales.c.sales * POPULARITY_WEIGHT_SALES
+            + func.coalesce(BookModel.rating, 0) * POPULARITY_WEIGHT_RATING,
+            True,
+        )
+        .join(BookModel, BookModel.id == sales.c.book_id)
+        .where(BookModel.is_available.is_(True)),
+    )
+    await session.execute(
+        upsert.on_conflict_do_update(
+            index_elements=["book_id", "stat_date"],
+            set_={
+                "sales": upsert.excluded.sales,
+                "sales_by_payment_date": True,
+                "popularity_score": stats.popularity_score
+                + (upsert.excluded.sales - stats.sales) * POPULARITY_WEIGHT_SALES,
+                "updated_at": func.now(),
+            },
+            where=or_(
+                stats.sales_by_payment_date.is_(False),
+                stats.sales != upsert.excluded.sales,
+            ),
+        )
+    )
+
+
 @taskiq_broker.task(schedule=[{"cron": "10 0 * * *"}])  # 00:10 UTC ежедневно
 async def update_books_popularity() -> None:
     today_utc = datetime.now(tz=timezone.utc).date()
@@ -44,18 +104,7 @@ async def update_books_popularity() -> None:
 
     async with db_helper.session_factory() as session:
         try:
-            sales_sq = (
-                select(
-                    OrderItemModel.book_id,
-                    func.count(1).label("sales"),
-                )
-                .where(
-                    OrderItemModel.created_at >= yesterday_start,
-                    OrderItemModel.created_at < today_start,
-                )
-                .group_by(OrderItemModel.book_id)
-                .subquery()
-            )
+            sales_sq = _confirmed_sales_by_book_and_day(yesterday_start, today_start)
 
             wishlist_sq = (
                 select(
@@ -142,6 +191,7 @@ async def update_books_popularity() -> None:
                         {
                             "book_id": row.book_id,
                             "sales": row.sales,
+                            "sales_by_payment_date": True,
                             "wishlist_adds": row.wishlist_adds,
                             "reviews": row.reviews,
                             "popularity_score": row.popularity_score,
@@ -154,6 +204,7 @@ async def update_books_popularity() -> None:
                     index_elements=["book_id", "stat_date"],
                     set_={
                         "sales": insert_stmt.excluded.sales,
+                        "sales_by_payment_date": True,
                         "wishlist_adds": insert_stmt.excluded.wishlist_adds,
                         "reviews": insert_stmt.excluded.reviews,
                         "popularity_score": insert_stmt.excluded.popularity_score,
@@ -163,6 +214,11 @@ async def update_books_popularity() -> None:
                 await session.execute(insert_stmt)
                 total_upserted += len(partition)
 
+            await _refresh_earlier_sales(
+                session,
+                today_start - timedelta(days=POPULARITY_WINDOW_DAYS),
+                yesterday_start,
+            )
             await session.commit()
             logger.info(
                 "update_books_popularity: upserted %d rows for %s",

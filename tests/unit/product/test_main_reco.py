@@ -167,38 +167,41 @@ def test_weighted_sample_zero_weights():
 
 # --- cold candidates ---
 
-def _row(id, rating=None, sum_ratings=None, total_sales=None, category_id=1, author_id=1):
+def _row(id, rating=None, *, total_ratings=None, sum_ratings=None, total_sales=None):
     return SimpleNamespace(
         id=id,
-        category_id=category_id,
-        author_id=author_id,
+        category_id=1,
+        author_id=1,
         rating=rating,
+        total_ratings=total_ratings,
         sum_ratings=sum_ratings,
         total_sales=total_sales,
     )
 
 
 def test_score_bayes_many_votes_beat_single_five_star():
-    # Реалистичный пул: средний рейтинг ~3.9, иначе сглаживание
-    # к среднему двух книг делает сравнение бессмысленным
     rows = [
-        _row(i, rating=3.5 + (i % 10) * 0.1, sum_ratings=50)
-        for i in range(10, 30)
-    ]
-    rows += [
-        _row(1, rating=5.0, sum_ratings=1),
-        _row(2, rating=4.8, sum_ratings=1000),
+        _row(1, rating=5.0, total_ratings=1, sum_ratings=5),
+        _row(2, rating=4.8, total_ratings=100, sum_ratings=480),
+        _row(3, rating=3.2, total_ratings=50, sum_ratings=160),
+        _row(4, rating=3.5, total_ratings=50, sum_ratings=175),
+        _row(5, rating=3.6, total_ratings=50, sum_ratings=180),
+        _row(6, rating=3.9, total_ratings=50, sum_ratings=195),
     ]
 
     scored = {c.id: c for c in BookColdCandidatesProvider._score(rows)}
 
-    assert scored[2].quality > scored[1].quality
+    # Среднее рейтингов равно 4.0, вес сглаживания — 10 голосов.
+    single_vote_quality = (10 * 4.0 + 5.0) / 11
+    many_votes_quality = (10 * 4.0 + 480.0) / 110
+    assert scored[2].quality == pytest.approx(1.0)
+    assert scored[1].quality == pytest.approx(single_vote_quality / many_votes_quality)
 
 
 def test_score_handles_nulls_and_normalizes():
     rows = [
         _row(1),
-        _row(2, rating=4.0, sum_ratings=10, total_sales=500),
+        _row(2, rating=4.0, total_ratings=10, sum_ratings=40, total_sales=500),
     ]
 
     scored = BookColdCandidatesProvider._score(rows)
@@ -392,7 +395,8 @@ def test_feedback_lowers_vector_weights_and_removing_it_restores_them():
 
 
 @pytest.mark.asyncio
-async def test_current_feedback_applies_to_a_reused_feed_cursor():
+@pytest.mark.parametrize("new_exclusion", ["feedback", "purchase"])
+async def test_current_exclusions_apply_to_a_reused_feed_cursor(new_exclusion):
     profile = CustomerRecoProfileDTO(
         user_id=1, top_categories=[9], top_authors=[], category_scores={"9": 0.5},
         author_scores={}, recent_searches=[], interacted_books=[],
@@ -401,27 +405,36 @@ async def test_current_feedback_applies_to_a_reused_feed_cursor():
     books = {i: SimpleNamespace(id=i, category_id=9, created_at=now) for i in (7, 8)}
     feedback = Mock(for_customer=AsyncMock(side_effect=[
         BookRecoFeedbackDTO(),
-        BookRecoFeedbackDTO(hidden_ids=frozenset({7})),
+        BookRecoFeedbackDTO(hidden_ids=frozenset({7} if new_exclusion == "feedback" else ())),
     ]))
-    repo = Mock(get_preview_by_ids=AsyncMock(side_effect=lambda ids: [books[i] for i in ids]))
+    repo = Mock(
+        get_purchased_ids_for_customer=AsyncMock(side_effect=[
+            set(), {7} if new_exclusion == "purchase" else set(),
+        ]),
+        get_preview_by_ids=AsyncMock(side_effect=lambda ids: [books[i] for i in ids]),
+    )
     seen = Mock(
         ensure_new_session_allowed=AsyncMock(),
         get_impressions=AsyncMock(return_value=set()),
         new_session_id=Mock(return_value="feed-session"),
-        get=AsyncMock(return_value=[]),
+        get=AsyncMock(return_value=[9]),
         add=AsyncMock(),
         add_impressions=AsyncMock(),
     )
+    personalized = Mock(get=AsyncMock(return_value=([], BookPersonalizedRecoStatusDTO("vector", 0, 0))))
+    popular = Mock(get=AsyncMock(return_value=([], None, False)))
+    new = Mock(get=AsyncMock(return_value=([7, 8], 7)))
+    exploration = Mock(get=AsyncMock(return_value=([], None)))
     qh = BooksMainRecommendationsQH(
         user_reco_profile=Mock(get=AsyncMock(return_value=profile)),
         customer_interests=Mock(get=AsyncMock(return_value=(False, []))),
         feedback=feedback,
         book_repository=repo,
         book_reco_session=seen,
-        personalized=Mock(get=AsyncMock(return_value=([], BookPersonalizedRecoStatusDTO("vector", 0, 0)))),
-        popular=Mock(get=AsyncMock(return_value=([], None, False))),
-        new=Mock(get=AsyncMock(return_value=([7, 8], 7))),
-        exploration=Mock(get=AsyncMock(return_value=([], None))),
+        personalized=personalized,
+        popular=popular,
+        new=new,
+        exploration=exploration,
         blender=BookMainRecoBlender(),
     )
 
@@ -432,6 +445,10 @@ async def test_current_feedback_applies_to_a_reused_feed_cursor():
     assert [item.book.id for item in second_page.books] == [8]
     seen.ensure_new_session_allowed.assert_awaited_once_with(1)
     seen.get.assert_awaited_once_with("feed-session")
+    assert repo.get_purchased_ids_for_customer.await_count == 2
+    expected_excluded_ids = {7, 9} if new_exclusion == "purchase" else {9}
+    for source, excluded_arg in ((personalized, 4), (popular, 2), (new, 3), (exploration, 2)):
+        assert set(source.get.await_args.args[excluded_arg]) == expected_excluded_ids
 
 
 def test_blender_deterministic_by_seed_and_page():

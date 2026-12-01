@@ -14,7 +14,7 @@ class BookPopularityStatsAdmin(ModelView, model=BookPopularityStatsModel):
     can_create = False
     can_edit = False
 
-    admin_ignored_fields = []
+    admin_ignored_fields = ["sales_by_payment_date"]
 
     column_labels = {
         BookPopularityStatsModel.book_id: "book ID",

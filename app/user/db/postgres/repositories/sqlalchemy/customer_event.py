@@ -14,6 +14,9 @@ class CustomerEventSQLAlchemyREPO(BaseSQLAlchemyREPO[CustomerEventModel]):
             model=CustomerEventModel,
         )
 
+    def add_many(self, events: list[CustomerEventModel]) -> None:
+        self.session.add_all(events)
+
     async def get_list_by_customer_id_by_new(
         self,
         user_id: int,

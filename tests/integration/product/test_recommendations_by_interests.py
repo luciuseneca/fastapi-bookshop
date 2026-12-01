@@ -49,11 +49,11 @@ async def test_cold_start_represents_small_selected_sections_and_excludes_inelig
     profile = CustomerRecoProfileDTO(
         user_id=1, top_categories=[art.id], top_authors=[],
         category_scores={}, author_scores={}, recent_searches=[], interacted_books=[],
-        purchased_books=[purchased.id], selected_category_ids=[fiction.id, science.id],
+        selected_category_ids=[fiction.id, science.id],
     )
     ids, _ = await reco.get(
         user_id=1, limit=4, cursor=BookMainRecoCursorDTO.initial(seed=2, session_id="test"),
-        profile=profile, excluded_ids=[seen.id],
+        profile=profile, excluded_ids=[seen.id, purchased.id],
     )
     assert len(set(ids)) == 4
     assert science_book.id in ids

@@ -12,12 +12,11 @@ from app.user.db.postgres.repositories.sqlalchemy.customer_interests import (
     CustomerInterestsSQLAlchemyREPO,
 )
 from app.user.db.qdrant.repositories.customer.reco_profile import CustomerRecoProfileQdrantREPO
-from app.user.services.infrastructure.taskiq.schedules.customer.base import CustomerTaskiqSchedulesPublisher
 from app.user.services.infrastructure.customer.reco_profile import (
     CustomerPersonalBooksRecoProfile,
-    CustomerPersonalBooksRecoProfileCache,
     CustomerProfileUpdateProcess,
 )
+from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 from app.core.db.postgres import DatabaseHelper
 from app.product.db.postgres.repositories.sqlalchemy.author import BookAuthorSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
@@ -204,17 +203,15 @@ class BookProvider(Provider):
     def book_generator_personal_reco_uc(
         self,
         redis: RedisClient,
-        user_profile_cache: CustomerPersonalBooksRecoProfileCache,
+        profile_refresh: CustomerRecoProfileRefresh,
         transaction: SQLAlchemyTransaction,
         book_repository: BookSQLAlchemyREPO,
         user_event_repository: CustomerEventSQLAlchemyREPO,
-        schedule_publisher: CustomerTaskiqSchedulesPublisher,
     ) -> BookPersonalRecoForCustomerUC:
         return BookPersonalRecoForCustomerUC(
             redis=redis,
             transaction=transaction,
-            schedule_publisher=schedule_publisher,
-            user_profile_cache=user_profile_cache,
+            profile_refresh=profile_refresh,
             book_repository=book_repository,
             user_event_repository=user_event_repository,
         )

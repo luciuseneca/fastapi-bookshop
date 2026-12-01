@@ -1,6 +1,8 @@
 import json
+from datetime import datetime, timezone
 
 import stripe
+from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import (
     APIRouter,
     Depends,
@@ -26,6 +28,8 @@ from app.order.usecase.order.confirm_payment import ConfirmOrderPayment
 from app.order.usecase.order.purchase import BuyBooks
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
+from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
+from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 
 settings = get_settings()
 
@@ -83,9 +87,11 @@ async def purchase_cart_router(
     summary="Stripe Webhook",
     include_in_schema=False,
 )
+@inject
 async def stripe_webhook_router(
     request: Request,
     session: SessionDependency,
+    profile_refresh: FromDishka[CustomerRecoProfileRefresh],
 ):
     payload = await request.body()
     sig_header = request.headers.get("stripe-signature")
@@ -111,17 +117,22 @@ async def stripe_webhook_router(
 
     if event["type"] == "checkout.session.completed":
         session_data = event["data"]["object"]
+        if session_data["payment_status"] != "paid":
+            return {"status": "ok"}
+        payment_intent_id = session_data["payment_intent"] if "payment_intent" in session_data else None
 
         confirm = ConfirmOrderPayment(
             transaction=SQLAlchemyTransaction(session),
             order_repository=OrderSQLAlchemyRepository(session),
-            payment_repository=PaymentSQLAlchemyRepository(session),
             cart_repository=CartSQLAlchemyRepository(session),
+            event_repository=CustomerEventSQLAlchemyREPO(session),
+            profile_refresh=profile_refresh,
         )
         await confirm.confirm(
             order_id=int(session_data["metadata"]["order_id"]),
             payment_id=int(session_data["metadata"]["payment_id"]),
-            payment_intent_id=session_data.get("payment_intent"),
+            payment_intent_id=payment_intent_id,
+            paid_at=datetime.fromtimestamp(event["created"], tz=timezone.utc),
         )
 
     elif event["type"] == "checkout.session.expired":

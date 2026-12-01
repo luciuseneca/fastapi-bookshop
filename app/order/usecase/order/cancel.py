@@ -34,7 +34,7 @@ class CancelOrder:
     async def cancel(self, order_id: int) -> bool:
         """Возвращает True, если заказ был отменён этим вызовом."""
         async with self._transaction:
-            order = await self.order_repository.get_by_id_with_items(order_id)
+            order = await self.order_repository.get_by_id_with_items(order_id, for_update=True)
 
             if order is None or order.status != OrderStatusENUM.PENDING:
                 return False

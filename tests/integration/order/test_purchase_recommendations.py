@@ -1,0 +1,254 @@
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.order.db.models.cart import CartItemModel, CartModel
+from app.order.db.models.order import (
+    OrderItemModel,
+    OrderModel,
+    OrderStatusENUM,
+    PaymentMethodENUM,
+    PaymentModel,
+    PaymentStatusENUM,
+)
+from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.usecase.order.confirm_payment import ConfirmOrderPayment
+from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
+from app.product.db.postgres.models.book import BookPopularityStatsModel
+from app.product.db.postgres.repositories.sqlalchemy.book import popularity_window_subquery
+from app.product.service.infrastructure.taskiq.tasks.book import update_popular_books
+from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
+from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel, UserModel
+from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
+from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
+
+
+async def add_shop(db_session):
+    reader = UserModel(email="buy-books@example.org", username="buy-books")
+    author = AuthorModel(slug="purchase-author", name="Автор")
+    category = BookCategoryModel(slug="purchase-category", title="Категория")
+    books = [
+        BookModel(
+            title=f"Книга {index}",
+            slug=f"purchase-book-{index}",
+            price=Decimal("10"),
+            author=author,
+            category=category,
+        )
+        for index in range(3)
+    ]
+    db_session.add_all([reader, *books])
+    await db_session.flush()
+    return reader.id, books
+
+
+@pytest_asyncio.fixture
+async def shop(db_session):
+    return await add_shop(db_session)
+
+
+def new_order(user_id, books, *, created_at=None):
+    order = OrderModel(
+        user_id=user_id,
+        total_amount=Decimal("10") * sum(quantity for _, quantity in books),
+        items=[
+            OrderItemModel(book_id=book.id, quantity=quantity, price=book.price, created_at=created_at)
+            for book, quantity in books
+        ],
+    )
+    order.payment = PaymentModel(amount=order.total_amount, method=PaymentMethodENUM.CARD)
+    return order
+
+
+def confirm_usecase(db_session, *, cart_repository):
+    profile_refresh = Mock(spec=CustomerRecoProfileRefresh)
+    usecase = ConfirmOrderPayment(
+        transaction=SQLAlchemyTransaction(db_session),
+        order_repository=OrderSQLAlchemyRepository(db_session),
+        cart_repository=cart_repository,
+        event_repository=CustomerEventSQLAlchemyREPO(db_session),
+        profile_refresh=profile_refresh,
+    )
+    return usecase, profile_refresh
+
+
+@pytest.mark.asyncio
+async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(db_session, shop):
+    user_id, (first, second, not_bought) = shop
+    order = new_order(user_id, [(first, 3), (second, 1)])
+    other_order = new_order(user_id, [(first, 1)])
+    cart = CartModel(
+        user_id=user_id,
+        items=[CartItemModel(book_id=book.id) for book in (first, second, not_bought)],
+    )
+    db_session.add_all([cart, order, other_order])
+    await db_session.flush()
+    paid_at = datetime(2026, 12, 1, 23, 55, tzinfo=timezone.utc)
+    confirm, refresh = confirm_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
+
+    await confirm.confirm(order.id, other_order.payment.id, paid_at=paid_at)
+    assert order.status == OrderStatusENUM.PENDING
+    assert other_order.payment.status == PaymentStatusENUM.PENDING
+    assert not (await db_session.scalars(select(CustomerEventModel))).all()
+
+    await confirm.confirm(order.id, order.payment.id, paid_at=paid_at)
+    await confirm.confirm(order.id, order.payment.id, paid_at=paid_at + timedelta(days=1))
+
+    assert order.status == OrderStatusENUM.PAID
+    assert order.payment.status == PaymentStatusENUM.SUCCESS
+    assert order.payment.paid_at == paid_at
+    signals = (
+        await db_session.scalars(select(CustomerEventModel).order_by(CustomerEventModel.book_id))
+    ).all()
+    assert [
+        (signal.book_id, signal.event_type, signal.weight, signal.created_at, signal.metada)
+        for signal in signals
+    ] == [
+        (item.book_id, CustomerEventENUM.PURCHASE, 3.0, paid_at, {"order_item_id": item.id})
+        for item in order.items
+    ]
+    assert all(signal.user_id == user_id for signal in signals)
+    assert [(signal.category_id, signal.author_id) for signal in signals] == [
+        (first.category_id, first.author_id),
+        (second.category_id, second.author_id),
+    ]
+    assert (await db_session.scalars(select(CartItemModel.book_id))).all() == [not_bought.id]
+    refresh.after_events_saved.assert_awaited_once_with(user_id)
+
+
+@pytest.mark.asyncio
+async def test_payment_rolls_back_events_when_cart_write_fails(db_session, shop):
+    user_id, books = shop
+    order = new_order(user_id, [(books[0], 1)])
+    db_session.add(order)
+    await db_session.flush()
+    order_id, payment_id = order.id, order.payment.id
+    cart_repository = Mock(
+        spec=CartSQLAlchemyRepository,
+        remove_items_by_customer_and_books=AsyncMock(side_effect=RuntimeError("cart write failed")),
+    )
+    confirm, refresh = confirm_usecase(db_session, cart_repository=cart_repository)
+
+    with pytest.raises(RuntimeError, match="cart write failed"):
+        await confirm.confirm(order_id, payment_id)
+
+    payment = await db_session.get(PaymentModel, payment_id)
+    stored_order = await db_session.get(OrderModel, order_id)
+    assert payment.status == PaymentStatusENUM.PENDING
+    assert payment.paid_at is None
+    assert stored_order.status == OrderStatusENUM.PENDING
+    assert not (await db_session.scalars(select(CustomerEventModel))).all()
+    refresh.after_events_saved.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup_db):
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        user_id, books = await add_shop(session)
+        order = new_order(user_id, [(books[0], 1), (books[1], 1)])
+        session.add(order)
+        await session.commit()
+        order_id, payment_id = order.id, order.payment.id
+        book_ids = [book.id for book in books]
+        category_id, author_id = books[0].category_id, books[0].author_id
+
+    start = asyncio.Barrier(2)
+
+    async def deliver_webhook():
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            confirm, refresh = confirm_usecase(
+                session, cart_repository=CartSQLAlchemyRepository(session)
+            )
+            await session.connection()
+            await start.wait()
+            await confirm.confirm(order_id, payment_id)
+            return refresh.after_events_saved.await_count
+
+    try:
+        calls = await asyncio.wait_for(
+            asyncio.gather(deliver_webhook(), deliver_webhook()), timeout=5
+        )
+        assert sorted(calls) == [0, 1]
+
+        async with AsyncSession(engine) as session:
+            purchased = (await session.scalars(
+                select(CustomerEventModel.book_id)
+                .where(CustomerEventModel.user_id == user_id)
+                .order_by(CustomerEventModel.book_id)
+            )).all()
+            assert purchased == sorted(book_ids[:2])
+    finally:
+        async with AsyncSession(engine) as session, session.begin():
+            await session.execute(delete(UserModel).where(UserModel.id == user_id))
+            await session.execute(delete(BookModel).where(BookModel.id.in_(book_ids)))
+            await session.execute(delete(BookCategoryModel).where(BookCategoryModel.id == category_id))
+            await session.execute(delete(AuthorModel).where(AuthorModel.id == author_id))
+
+
+@pytest.mark.asyncio
+async def test_popularity_uses_payment_day_and_preserves_other_signals(db_session, shop, monkeypatch):
+    user_id, (paid, abandoned, late_paid) = shop
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = today - timedelta(days=1)
+    earlier = today - timedelta(days=2)
+    paid_order = new_order(user_id, [(paid, 2)], created_at=earlier)
+    unpaid_order = new_order(user_id, [(abandoned, 1)], created_at=yesterday)
+    late_order = new_order(user_id, [(late_paid, 1)], created_at=earlier)
+    paid_order.payment.status = PaymentStatusENUM.SUCCESS
+    paid_order.payment.paid_at = yesterday
+    # Старые срезы начислили продажи неоплаченному заказу и завысили другую книгу.
+    db_session.add_all([
+        paid_order,
+        unpaid_order,
+        late_order,
+        BookPopularityStatsModel(
+            book_id=abandoned.id,
+            stat_date=yesterday.date(),
+            sales=1,
+            popularity_score=Decimal("0.60"),
+        ),
+        BookPopularityStatsModel(
+            book_id=late_paid.id,
+            stat_date=earlier.date(),
+            sales=2,
+            wishlist_adds=1,
+            popularity_score=Decimal("1.50"),
+        ),
+    ])
+    await db_session.flush()
+
+    @asynccontextmanager
+    async def session_factory():
+        yield db_session
+
+    monkeypatch.setattr(update_popular_books.db_helper, "session_factory", session_factory)
+    await update_popular_books.update_books_popularity()
+    window = popularity_window_subquery()
+    scores = dict((await db_session.execute(select(window))).all())
+    assert scores == {paid.id: Decimal("0.60"), late_paid.id: Decimal("0.30")}
+
+    # Оплата дошла позднее суточного расчёта и должна попасть в предыдущий срез.
+    late_order.payment.status = PaymentStatusENUM.SUCCESS
+    late_order.payment.paid_at = earlier + timedelta(hours=12)
+    await db_session.flush()
+    for _ in range(2):
+        await update_popular_books.update_books_popularity()
+
+    rows = (await db_session.scalars(
+        select(BookPopularityStatsModel).where(BookPopularityStatsModel.sales_by_payment_date)
+    )).all()
+    assert {
+        row.book_id: (row.stat_date, row.sales, row.wishlist_adds, row.popularity_score)
+        for row in rows
+    } == {
+        paid.id: (yesterday.date(), 1, 0, Decimal("0.60")),
+        late_paid.id: (earlier.date(), 1, 1, Decimal("0.90")),
+    }

@@ -3,6 +3,7 @@ import logging
 import math
 import numpy as np
 from collections import defaultdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from heapq import nlargest
 from app.user.db.postgres.models import CustomerEventENUM
@@ -15,6 +16,7 @@ from app.user.dto.customer.qdrant_reco_profile_payload import CustomerRecoProfil
 from app.user.services.infrastructure.taskiq.schedules.customer.base import ICustomerSchedulesPublisher
 from app.core.config.user.customer.personal_book_reco import (
     MAX_INTERACTED_BOOKS_FOR_VECTOR,
+    RECO_PROFILE_VERSION,
     VECTOR_FLAG_TTL,
     VECTOR_LOCK_TTL,
 )
@@ -36,14 +38,13 @@ from app.shared.service.infrastructure.redis.clients import RedisClient
 logger = logging.getLogger(__name__)
 
 PROFILE_TTL = 3600
-RECS_TTL = 900
-INTERACTION_TTL = 86400 * 30  # 30 days
-RECOMMENDATION_CACHE_VERSION = "v1"
 
 DECAY_DAYS = 30
 TOP_CATEGORIES_LIMIT = 5
 TOP_AUTHORS_LIMIT = 5
 SEARCH_HISTORY_LIMIT = 10
+NEGATIVE_RATING_BOOKS_LIMIT = 10
+MAX_NEGATIVE_RATING_WEIGHT = 1.5
 
 VECTOR_WEIGHT_BOOKS = 0.7
 VECTOR_WEIGHT_PROFILE = 0.3
@@ -160,11 +161,11 @@ class CustomerPersonalBooksRecoProfileCache:
 
     @staticmethod
     def _profile_key(user_id: int) -> str:
-        return f"user_reco_profile:{user_id}"
+        return f"user_reco_profile:v{RECO_PROFILE_VERSION}:{user_id}"
 
     @staticmethod
     def _vector_key(user_id: int) -> str:
-        return f"user_reco_vector:{user_id}"
+        return f"user_reco_vector:v{RECO_PROFILE_VERSION}:{user_id}"
 
     async def get_profile(
         self,
@@ -220,6 +221,9 @@ class CustomerPersonalBooksRecoProfileCache:
             self._vector_key(user_id),
         )
 
+    async def remove_vector(self, user_id: int) -> None:
+        await self._redis.key.remove(self._vector_key(user_id))
+
 
 class CustomerPersonalBooksRecoProfile:
     def __init__(
@@ -249,161 +253,137 @@ class CustomerPersonalBooksRecoProfile:
         self.user_profile_update_process = user_profile_update_process
 
     async def get(self, user_id: int) -> CustomerRecoProfileDTO:
-        user_profile_cached = await self.user_profile_cache.get_profile(user_id)
+        profile = await self._get_profile(user_id)
+        if not profile.positive_book_weights:
+            return profile
 
-        if user_profile_cached:
-            dto = CustomerRecoProfileDTO(**user_profile_cached)
-        else:
-            # 2. Строим профиль из событий
-            user_events = await self.user_event_repository.get_list_by_customer_id_by_new(
-                user_id=user_id,
-            )
-
-            category_scores = defaultdict(float)
-            author_scores = defaultdict(float)
-            recent_searches: list[str] = []
-            interacted_books: list[int] = []
-            purchased_books: list[int] = []
-            seen_books: set[int] = set()
-            seen_purchased: set[int] = set()
-
-            now = datetime.now(timezone.utc)
-
-            for event in user_events:
-                if (
-                    event.book_id
-                    and event.book_id not in seen_books
-                ):
-                    interacted_books.append(event.book_id)
-                    seen_books.add(event.book_id)
-
-                if (
-                    event.book_id
-                    and event.event_type == CustomerEventENUM.PURCHASE
-                    and event.book_id not in seen_purchased
-                ):
-                    purchased_books.append(event.book_id)
-                    seen_purchased.add(event.book_id)
-
-                age_days = max(
-                    (now - event.created_at).days,
-                    0,
-                )
-
-                decay = math.exp(-age_days / DECAY_DAYS)
-                weighted_score = event.weight * decay
-
-                if event.category_id:
-                    category_scores[event.category_id] += weighted_score
-
-                if event.author_id:
-                    author_scores[event.author_id] += weighted_score
-
-                if event.event_type == CustomerEventENUM.SEARCH:
-                    query = event.metada.get("query")
-
-                    if (
-                        query
-                        and query not in recent_searches
-                    ):
-                        recent_searches.append(query)
-
-            top_categories = nlargest(
-                TOP_CATEGORIES_LIMIT,
-                category_scores.keys(),
-                key=category_scores.get,
-            )
-
-            top_authors = nlargest(
-                TOP_AUTHORS_LIMIT,
-                author_scores.keys(),
-                key=author_scores.get,
-            )
-
-            profile = {
-                "user_id": user_id,
-                "top_categories": top_categories,
-                "top_authors": top_authors,
-                "category_scores": dict(category_scores),
-                "author_scores": dict(author_scores),
-                "recent_searches": recent_searches[:SEARCH_HISTORY_LIMIT],
-                "interacted_books": interacted_books,
-                "purchased_books": purchased_books,
-            }
-
-            await self.user_profile_cache.set_profile(user_id, profile)
-
-            dto = CustomerRecoProfileDTO(**profile)
-
-        # 3. Подтягиваем вектор: Redis → Qdrant
         vector = await self.user_profile_cache.get_vector(user_id)
+        if vector is not None:
+            return replace(profile, vector=vector)
 
-        if vector is None:
-            points = await self.user_reco_profile_qdrant_repo.get(
-                point_ids=[user_id],
-                with_vectors=True,
-            )
-
-            if points:
-                vector = points[0].vector
-
-                # Прогреваем Redis-кэш чтобы не ходить в Qdrant каждый раз
-                if vector:
-                    await self.user_profile_cache.set_vector(user_id, vector)
-
-        return CustomerRecoProfileDTO(
-            user_id=dto.user_id,
-            top_categories=dto.top_categories,
-            top_authors=dto.top_authors,
-            category_scores=dto.category_scores,
-            author_scores=dto.author_scores,
-            recent_searches=dto.recent_searches,
-            interacted_books=dto.interacted_books,
-            purchased_books=dto.purchased_books,
-            vector=vector,
-        )
-
-    async def _update_profile(self, user_id: int) -> None:
-        profile = await self.get(user_id=user_id)
-        interacted = profile.interacted_books[:MAX_INTERACTED_BOOKS_FOR_VECTOR]
-
-        if not interacted:
-            return
-
-        book_points = await self.books_qdrant_repo.get(
-            point_ids=interacted,
+        points = await self.user_reco_profile_qdrant_repo.get(
+            point_ids=[user_id],
             with_vectors=True,
         )
+        if not points:
+            return profile
 
-        if not book_points:
-            return
+        point = points[0]
+        if (point.payload or {}).get("profile_version") != RECO_PROFILE_VERSION:
+            if await self.user_profile_update_process.create_pending(user_id):
+                try:
+                    await self._schedule_publisher.update_customer_reco_profile(user_id)
+                except Exception:
+                    await self.user_profile_update_process.remove_pending(user_id)
+                    logger.exception("Failed to schedule recommendation vector rebuild")
+            return profile
 
-        book_weights = await self.user_event_repository.get_weights_by_book(
+        if point.vector:
+            await self.user_profile_cache.set_vector(user_id, point.vector)
+
+        return replace(profile, vector=point.vector)
+
+    async def _get_profile(self, user_id: int) -> CustomerRecoProfileDTO:
+        cached_profile = await self.user_profile_cache.get_profile(user_id)
+        if cached_profile:
+            for field in (
+                "category_scores", "author_scores", "positive_book_weights", "negative_rating_scores",
+            ):
+                cached_profile[field] = {
+                    int(key): score for key, score in cached_profile[field].items()
+                }
+            return CustomerRecoProfileDTO(**cached_profile)
+
+        user_events = await self.user_event_repository.get_list_by_customer_id_by_new(
             user_id=user_id,
-            book_ids=interacted,
         )
+        interacted_books = list(dict.fromkeys(
+            event.book_id for event in user_events if event.book_id is not None
+        ))
 
-        weights_map = {
-            row.book_id: max(
-                min(float(row.total_weight), 3.0),
-                0.1,
+        book_weights = []
+        if interacted_books:
+            book_weights = await self.user_event_repository.get_weights_by_book(
+                user_id=user_id, book_ids=interacted_books,
             )
+        positive_book_weights = {
+            row.book_id: min(float(row.total_weight), 3.0)
             for row in book_weights
+            if row.total_weight > 0
         }
+
+        category_scores: dict[int, float] = defaultdict(float)
+        author_scores: dict[int, float] = defaultdict(float)
+        negative_rating_scores: dict[int, float] = {}
+        recent_searches: list[str] = []
+        now = datetime.now(timezone.utc)
+
+        for event in user_events:
+            age_days = max((now - event.created_at).days, 0)
+            decay = math.exp(-age_days / DECAY_DAYS)
+            weighted_score = event.weight * decay
+            book_id = event.book_id
+
+            if event.event_type == CustomerEventENUM.SEARCH:
+                query = event.metada.get("query")
+                if query and query not in recent_searches:
+                    recent_searches.append(query)
+
+            if (
+                event.event_type == CustomerEventENUM.RATING
+                and event.weight < 0
+                and book_id is not None
+                and (book_id in negative_rating_scores or len(negative_rating_scores) < NEGATIVE_RATING_BOOKS_LIMIT)
+            ):
+                severity = min(-event.weight / MAX_NEGATIVE_RATING_WEIGHT, 1.0) * decay
+                negative_rating_scores[book_id] = max(
+                    negative_rating_scores.get(book_id, 0.0), severity,
+                )
+
+            if weighted_score <= 0 or (book_id is not None and book_id not in positive_book_weights):
+                continue
+            if event.category_id is not None:
+                category_scores[event.category_id] += weighted_score
+            if event.author_id is not None:
+                author_scores[event.author_id] += weighted_score
+
+        profile = CustomerRecoProfileDTO(
+            user_id=user_id,
+            top_categories=nlargest(TOP_CATEGORIES_LIMIT, category_scores, key=category_scores.get),
+            top_authors=nlargest(TOP_AUTHORS_LIMIT, author_scores, key=author_scores.get),
+            category_scores=dict(category_scores),
+            author_scores=dict(author_scores),
+            recent_searches=recent_searches[:SEARCH_HISTORY_LIMIT],
+            interacted_books=interacted_books,
+            positive_book_weights=positive_book_weights,
+            negative_rating_scores=negative_rating_scores,
+        )
+        await self.user_profile_cache.set_profile(user_id, asdict(profile))
+        return profile
+
+    async def _update_profile(self, user_id: int) -> None:
+        profile = await self._get_profile(user_id)
+        weights_map = profile.positive_book_weights
+        positive_book_ids = [
+            book_id for book_id in profile.interacted_books if book_id in weights_map
+        ][:MAX_INTERACTED_BOOKS_FOR_VECTOR]
 
         vectors = []
         weights = []
 
-        for point in book_points:
-            if not point.vector:
-                continue
-
-            vectors.append(point.vector)
-            weights.append(
-                weights_map.get(point.id, 0.1)
+        if positive_book_ids:
+            book_points = await self.books_qdrant_repo.get(
+                point_ids=positive_book_ids,
+                with_vectors=True,
             )
+            for point in book_points:
+                if point.vector:
+                    vectors.append(point.vector)
+                    weights.append(weights_map[point.id])
 
         if not vectors:
+            await self.user_reco_profile_qdrant_repo.remove(user_id)
+            await self.user_profile_cache.remove_vector(user_id)
             return
 
         vectors_np = np.array(vectors, dtype=np.float32)
@@ -435,7 +415,7 @@ class CustomerPersonalBooksRecoProfile:
 
         book_db_descriptions = (
             await self.book_repository.get_descriptions_by_ids(
-                book_ids=interacted,
+                book_ids=positive_book_ids,
                 limit=5,
             )
         )
@@ -479,19 +459,18 @@ class CustomerPersonalBooksRecoProfile:
 
         final_vector_list = final_vector.tolist()
 
-        # Сохраняем вектор в Redis-кэш сразу после построения
-        await self.user_profile_cache.set_vector(user_id, final_vector_list)
-
         await self.user_reco_profile_qdrant_repo.save(
             QdrantPointDTO(
                 id=user_id,
                 vector=final_vector_list,
                 payload={
+                    "profile_version": RECO_PROFILE_VERSION,
                     "top_categories": profile.top_categories,
                     "top_authors": profile.top_authors,
                 },
             )
         )
+        await self.user_profile_cache.set_vector(user_id, final_vector_list)
 
     async def _rebuild(
         self,

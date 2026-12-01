@@ -12,6 +12,7 @@ from sqlalchemy import (
     Numeric,
     Integer,
     Text,
+    false,
     text,
 )
 from sqlalchemy.orm import (
@@ -43,6 +44,7 @@ class BookPopularityStatsModel(Base, TimestampMixin):
     stat_date: Mapped[date] = mapped_column(Date, primary_key=True, index=True)
 
     sales: Mapped[int] = mapped_column(default=0, server_default="0")
+    sales_by_payment_date: Mapped[bool] = mapped_column(server_default=false())
     wishlist_adds: Mapped[int] = mapped_column(default=0, server_default="0")
     reviews: Mapped[int] = mapped_column(default=0, server_default="0")
     popularity_score: Mapped[Decimal] = mapped_column(

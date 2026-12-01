@@ -21,6 +21,7 @@ from app.user.services.infrastructure.customer.reco_profile import (
     CustomerProfileUpdateProcess,
     CustomerRecoProfileEmbeddingTextBuilder,
 )
+from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 from app.user.services.usecase.jwt.refresh_update import JwtRefreshTokenUpdateUC
 from app.user.services.usecase.customer import CustomerAuthenticationUC, CustomerAuthorizationUC
 from app.user.services.usecase.customer.interests import CustomerInterestsUC
@@ -162,6 +163,15 @@ class ClientProvider(Provider):
         redis: RedisClient,
     ) -> CustomerPersonalBooksRecoProfileCache:
         return CustomerPersonalBooksRecoProfileCache(redis=redis)
+
+    @provide
+    def customer_reco_profile_refresh(
+        self,
+        redis: RedisClient,
+        user_profile_cache: CustomerPersonalBooksRecoProfileCache,
+        schedule_publisher: CustomerTaskiqSchedulesPublisher,
+    ) -> CustomerRecoProfileRefresh:
+        return CustomerRecoProfileRefresh(redis, user_profile_cache, schedule_publisher)
     
     @provide
     def customer_reco_profile_qdrant_point_repo(

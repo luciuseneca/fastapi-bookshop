@@ -57,6 +57,8 @@ class BooksQdrantREPO(BaseQdrantREPO):
         limit: int = 20,
         exclude_ids: list[int] | None = None,
         category_ids: list[int] | None = None,
+        *,
+        with_vectors: bool = False,
     ) -> list[ScoredPoint]:
         must = []
         must_not = []
@@ -91,4 +93,5 @@ class BooksQdrantREPO(BaseQdrantREPO):
             query=vector,
             limit=limit,
             query_filter=query_filter,
+            with_vectors=with_vectors,
         )

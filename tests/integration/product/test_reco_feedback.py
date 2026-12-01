@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -13,9 +13,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config.user.jwt.roles import AUTHORIZED_CUSTOMER
 from app.core.error_handlers import register_error_handlers
+from app.order.db.models.order import (
+    OrderItemModel,
+    OrderModel,
+    OrderStatusENUM,
+    PaymentMethodENUM,
+    PaymentModel,
+    PaymentStatusENUM,
+)
 from app.product.api.routers.book import book_router
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.models.book import BookPopularityStatsModel
+from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.product.db.postgres.repositories.sqlalchemy.reco_feedback import BookRecoFeedbackSQLAlchemyREPO
 from app.product.dto.book.main_reco import BookMainRecoCursorDTO
 from app.product.service.infrastructure.query_handlers.book.main_reco import (
@@ -165,3 +174,87 @@ async def test_all_main_feed_sources_exclude_the_hidden_book(db_session):
     feedback = await feedback_repo.for_customer(user.id)
     assert feedback.hidden_ids == set()
     assert feedback.weight(available.author_id, available.category_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_all_main_feed_sources_exclude_books_from_confirmed_payments(db_session):
+    users, books = await add_catalog(db_session, count=24)
+    awaiting_payment, bought_by_another_user, *purchased = books
+    old_date = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    price = Decimal("100.00")
+
+    def add_order(user, ordered_books, order_status, payment_status):
+        total = price * len(ordered_books)
+        db_session.add(OrderModel(
+            user_id=user.id,
+            total_amount=total,
+            status=order_status,
+            created_at=old_date,
+            items=[OrderItemModel(book_id=book.id, price=price) for book in ordered_books],
+            payment=PaymentModel(
+                amount=total,
+                method=PaymentMethodENUM.CARD,
+                status=payment_status,
+                created_at=old_date,
+                updated_at=old_date,
+            ),
+        ))
+
+    user, other_user = users
+    add_order(user, purchased[2:], OrderStatusENUM.PAID, PaymentStatusENUM.SUCCESS)
+    add_order(user, purchased[:1], OrderStatusENUM.SHIPPED, PaymentStatusENUM.SUCCESS)
+    add_order(user, purchased[:2], OrderStatusENUM.DELIVERED, PaymentStatusENUM.SUCCESS)
+    add_order(user, [awaiting_payment], OrderStatusENUM.PENDING, PaymentStatusENUM.PENDING)
+    add_order(other_user, [bought_by_another_user], OrderStatusENUM.PAID, PaymentStatusENUM.SUCCESS)
+    await db_session.flush()
+
+    repo = BookSQLAlchemyREPO(db_session)
+    excluded = await repo.get_purchased_ids_for_customer(user.id)
+    assert excluded == {book.id for book in purchased}
+    assert await repo.get_purchased_ids_for_customer(other_user.id) == {bought_by_another_user.id}
+    expected = {awaiting_payment.id, bought_by_another_user.id}
+    excluded_ids = list(excluded)
+
+    @asynccontextmanager
+    async def sessions():
+        yield db_session
+
+    db_helper = SimpleNamespace(session_factory=sessions)
+    cold = Mock(get=AsyncMock(return_value=[
+        ColdCandidateDTO(book.id, book.category_id, book.author_id, 1.0, 1.0, 1.0)
+        for book in books
+    ]))
+    profile = CustomerRecoProfileDTO(
+        user_id=user.id, top_categories=[], top_authors=[], category_scores={},
+        author_scores={}, recent_searches=[], interacted_books=[],
+    )
+    cursor = BookMainRecoCursorDTO.initial(seed=2, session_id="test")
+    feedback = await BookRecoFeedbackSQLAlchemyREPO(db_session).for_customer(user.id)
+
+    personalized = BookPersonalizedReco(db_helper, Mock(), Mock(), cold)
+    for selected, history in (([], []), ([books[0].category_id], []), ([], [books[0].category_id])):
+        profile.selected_category_ids = selected
+        profile.top_categories = history
+        picks, _ = await personalized.get(user.id, 2, cursor, profile, excluded_ids, feedback=feedback)
+        assert set(picks) == expected
+
+    popular = BookMainPopularReco(db_helper, cold)
+    picks, _, used_stats = await popular.get(2, cursor, excluded_ids, user_id=user.id, feedback=feedback)
+    assert set(picks) == expected
+    assert not used_stats
+
+    db_session.add_all([
+        BookPopularityStatsModel(
+            book_id=book.id, stat_date=date.today(), popularity_score=Decimal(2 if book.id in excluded else 1),
+        )
+        for book in books
+    ])
+    await db_session.flush()
+    picks, _, used_stats = await popular.get(2, cursor, excluded_ids, user_id=user.id, feedback=feedback)
+    assert set(picks) == expected
+    assert used_stats
+
+    picks, _ = await BookMainNewReco(db_helper).get(2, cursor, profile, excluded_ids, feedback=feedback)
+    assert set(picks) == expected
+    picks, _ = await BookMainExplorationReco(db_helper).get(2, cursor, excluded_ids, user_id=user.id)
+    assert set(picks) == expected

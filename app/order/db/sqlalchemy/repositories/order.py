@@ -21,21 +21,26 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
             model=OrderModel,
         )
 
-    def _detail_query(self):
-        return (
-            select(self.model)
-            .options(
-                selectinload(self.model.items)
-                .joinedload(OrderItemModel.book),
-                joinedload(self.model.payment),
-            )
+    def _detail_query(self, *, for_update: bool = False):
+        stmt = select(self.model).options(
+            selectinload(self.model.items).joinedload(OrderItemModel.book),
         )
+        if for_update:
+            # Платёж читается отдельным запросом после получения блокировки заказа.
+            return (
+                stmt.options(selectinload(self.model.payment))
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        return stmt.options(joinedload(self.model.payment))
 
     async def get_by_id_with_items(
         self,
         order_id: int,
+        *,
+        for_update: bool = False,
     ) -> Optional[OrderModel]:
-        stmt = self._detail_query().where(self.model.id == order_id)
+        stmt = self._detail_query(for_update=for_update).where(self.model.id == order_id)
         result = await self.session.execute(stmt)
         return result.unique().scalar_one_or_none()
 
