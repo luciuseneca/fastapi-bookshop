@@ -1,9 +1,10 @@
 from taskiq import TaskiqScheduler
-from taskiq.middlewares import SimpleRetryMiddleware
+from taskiq.middlewares import SimpleRetryMiddleware, SmartRetryMiddleware
 from taskiq.schedule_sources import LabelScheduleSource
 from taskiq_aio_pika import AioPikaBroker
 from taskiq_redis import RedisAsyncResultBackend
 from app.core.config.base import get_settings
+from app.shared.service.infrastructure.smtp.send_email import TemporaryEmailDeliveryError
 
 settings = get_settings()
 
@@ -16,6 +17,13 @@ taskiq_broker = AioPikaBroker(
 )).with_middlewares(
     # ретраи только у задач с label retry_on_error=True (sync_book_task)
     SimpleRetryMiddleware(default_retry_count=3),
+    # OTP uses the delayed exchange and retries only temporary delivery failures.
+    SmartRetryMiddleware(
+        default_retry_label=True,
+        default_delay=10,
+        use_delay_exponent=True,
+        types_of_exceptions=(TemporaryEmailDeliveryError,),
+    ),
 )
 
 scheduler = TaskiqScheduler(
