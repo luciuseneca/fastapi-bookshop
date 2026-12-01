@@ -6,9 +6,9 @@ from app.product.dto.book.main_reco import BookRecommendationsDTO, Recommendatio
 from app.product.dto.book.reco_impression import BookRecoImpressionDTO
 
 REASON_TEXT: dict[RecommendationReason, str] = {
-    "new_read_category": "Новинка в категории, которую вы читаете",
-    "new_selected_category": "Новинка в выбранной категории",
-    "new": "Новинка в каталоге",
+    "new_read_category": "Новое издание в категории, которую вы читаете",
+    "new_selected_category": "Новое издание в выбранной категории",
+    "new": "Новое издание",
     "popular": "Популярно в магазине",
     "personalized": "По вашим интересам",
     "exploration": "Для разнообразия",

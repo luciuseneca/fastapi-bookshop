@@ -7,8 +7,8 @@ import random
 import uuid
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone
-from itertools import zip_longest
+from datetime import datetime, timezone
+from itertools import groupby, zip_longest
 from app.shared.service.infrastructure.redis.clients import RedisClient
 from qdrant_client.models import ScoredPoint
 from sqlalchemy import (
@@ -72,7 +72,6 @@ NEW_SESSION_RATE_WINDOW = 60  # секунд
 # каждого рефреша (seen-session живёт лишь 30 минут).
 IMPRESSION_PENALTY = 0.25
 INTEREST_CATEGORY_BOOST = 0.15
-NEW_RECOMMENDATION_WINDOW = timedelta(days=30)
 
 # Запас кандидатов сверх limit — на дедупликацию, exclude и диверсификацию.
 CANDIDATE_MULTIPLIER = 3
@@ -81,7 +80,7 @@ WIDE_CANDIDATE_MULTIPLIER = 10
 
 # --- холодный фид (нет вектора / нет статистики популярности) ---
 
-COLD_CANDIDATES_CACHE_KEY = "book_reco:cold_candidates:v3"
+COLD_CANDIDATES_CACHE_KEY = "book_reco:cold_candidates:v4"
 COLD_CANDIDATES_TTL = 600  # пул общий для всех холодных пользователей
 COLD_POOL_BY_SALES = 200
 COLD_POOL_BY_NEWEST = 100
@@ -223,12 +222,12 @@ class ColdCandidateDTO:
     author_id: int | None
     quality: float    # байесовский рейтинг, нормирован 0..1
     sales: float      # log1p(total_sales), нормирован 0..1
-    freshness: float  # позиция по id среди кандидатов, 0..1
+    freshness: float  # ранг года издания среди кандидатов, 0..1
 
 
 # Пол веса. Когда рейтингов и продаж в каталоге ещё нет (quality=sales=0
 # у всех), без пола вес схлопывается в чистую новизну — и фид заливает
-# последней добавленной категорией. С полом 0.1 максимальный перекос
+# категорией с самыми свежими изданиями. С полом 0.1 максимальный перекос
 # новизны ограничен двукратным (0.2 против 0.1), сэмпл почти равномерный.
 COLD_WEIGHT_FLOOR = 0.1
 
@@ -369,6 +368,7 @@ class BookColdCandidatesProvider:
             BookModel.rating,
             BookModel.total_ratings,
             BookModel.total_sales,
+            BookModel.issue_year,
         ).where(BookModel.is_available.is_(True))
 
         # Вторичный ключ — random_key, НЕ id: когда продаж ещё нет
@@ -382,7 +382,9 @@ class BookColdCandidatesProvider:
 
         # Свежие книги отдельным запросом — в топ продаж
         # "за всё время" новинки не попадают месяцами
-        by_newest = base.order_by(BookModel.id.desc()).limit(COLD_POOL_BY_NEWEST)
+        by_newest = base.order_by(
+            BookModel.issue_year.desc().nulls_last(), BookModel.id.asc(),
+        ).limit(COLD_POOL_BY_NEWEST)
 
         async with self._db_helper.session_factory() as session:
             sales_rows = (await session.execute(by_sales)).all()
@@ -420,9 +422,9 @@ class BookColdCandidatesProvider:
         max_quality = max(raw_quality) or 1.0
         max_sales = max(raw_sales) or 1.0
 
-        ids_sorted = sorted(row.id for row in rows)
-        freshness_rank = {bid: idx for idx, bid in enumerate(ids_sorted)}
-        rank_denom = max(len(rows) - 1, 1)
+        years = sorted({row.issue_year for row in rows if row.issue_year is not None})
+        rank_denom = max(len(years) - 1, 1)
+        freshness_by_year = {year: rank / rank_denom for rank, year in enumerate(years)}
 
         return [
             ColdCandidateDTO(
@@ -431,7 +433,7 @@ class BookColdCandidatesProvider:
                 author_id=row.author_id,
                 quality=quality / max_quality,
                 sales=sales / max_sales,
-                freshness=freshness_rank[row.id] / rank_denom,
+                freshness=freshness_by_year.get(row.issue_year, 0.0),
             )
             for row, quality, sales in zip(rows, raw_quality, raw_sales)
         ]
@@ -603,13 +605,14 @@ class BookMainNewReco:
         impressed_ids: set[int] | None = None,
         *,
         feedback: BookRecoFeedbackDTO = BookRecoFeedbackDTO(),
-    ) -> tuple[list[int], int | None]:
+    ) -> tuple[list[int], tuple[int | None, int] | None]:
         impressed_ids = impressed_ids or set()
 
         stmt = select(
             BookModel.id,
             BookModel.category_id,
             BookModel.author_id,
+            BookModel.issue_year,
         ).where(
             BookModel.is_available.is_(True),
             book_is_visible_in_recommendations(profile.user_id),
@@ -624,10 +627,20 @@ class BookMainNewReco:
         if excluded_ids:
             stmt = stmt.where(BookModel.id.not_in(excluded_ids))
 
-        if cursor.new_last_id is not None:
-            stmt = stmt.where(BookModel.id < cursor.new_last_id)
+        if cursor.new_last is not None:
+            year, book_id = cursor.new_last
+            if year is None:
+                stmt = stmt.where(BookModel.issue_year.is_(None), BookModel.id > book_id)
+            else:
+                stmt = stmt.where(or_(
+                    BookModel.issue_year < year,
+                    and_(BookModel.issue_year == year, BookModel.id > book_id),
+                    BookModel.issue_year.is_(None),
+                ))
 
-        stmt = stmt.order_by(BookModel.id.desc()).limit(limit * CANDIDATE_MULTIPLIER)
+        stmt = stmt.order_by(
+            BookModel.issue_year.desc().nulls_last(), BookModel.id.asc(),
+        ).limit(limit * CANDIDATE_MULTIPLIER)
 
         async with self._db_helper.session_factory() as session:
             result = await session.execute(stmt)
@@ -636,13 +649,14 @@ class BookMainNewReco:
         # Сэмплируем внутри окна свежести, а не берём детерминированный
         # топ-limit: при статичном каталоге "новинки" иначе никогда
         # не ротируются — одни и те же книги на первой странице вечно.
-        # Вес — свежесть (позиция) со штрафом за недавний показ.
+        # Одинаковый год даёт одинаковую свежесть внутри окна.
         sample_weights = [
             (1.0 / (rank + 1))
             * (IMPRESSION_PENALTY if row.id in impressed_ids else 1.0)
             * (1 + INTEREST_CATEGORY_BOOST if row.category_id in interests else 1)
             * feedback.weight(row.author_id, row.category_id)
-            for rank, row in enumerate(candidates)
+            for rank, (_, rows) in enumerate(groupby(candidates, key=lambda row: row.issue_year))
+            for row in rows
         ]
         sampled = _weighted_sample(
             items=candidates,
@@ -652,8 +666,7 @@ class BookMainNewReco:
             key_fn=lambda row: row.id,
         )
 
-        # Кап на категорию: свежезалитая пачка книг одной категории
-        # не должна занимать все слоты новинок
+        # Кап оставляет в подборке место для других категорий.
         picked: list[int] = []
         category_counts: dict[int, int] = {}
 
@@ -676,15 +689,17 @@ class BookMainNewReco:
                 if len(picked) >= limit:
                     break
 
-        # Курсор двигаем только за реально показанные книги — иначе
-        # непоказанный хвост окна выборки терялся бы для сессии навсегда.
-        # Пропущенные капом книги с id выше min(picked) при этом теряются
-        # для сессии осознанно: это и есть заливающая категория.
-        next_id = min(picked) if picked else cursor.new_last_id
+        # Продолжаем после самой дальней из выбранных книг по порядку SQL.
+        # За пределами этой позиции оставшиеся кандидаты доступны следующей странице.
+        picked_ids = set(picked)
+        next_key = next(
+            ((row.issue_year, row.id) for row in reversed(candidates) if row.id in picked_ids),
+            cursor.new_last,
+        )
 
         random.Random(cursor.seed ^ cursor.page).shuffle(picked)
 
-        return picked, next_id
+        return picked, next_key
 
 
 class BookMainPopularReco:
@@ -1453,7 +1468,7 @@ def _recommendation_reason(
 ) -> RecommendationReason:
     if source is FeedSlot.POPULAR and (used_popularity_stats or (book.total_sales or 0) > 0):
         return "popular"
-    if source is FeedSlot.NEW and now - NEW_RECOMMENDATION_WINDOW <= book.created_at <= now:
+    if source is FeedSlot.NEW and book.issue_year == now.year:
         if book.category_id in reading_categories:
             return "new_read_category"
         if book.category_id in selected_categories:
@@ -1578,7 +1593,7 @@ class BooksMainRecommendationsQH:
                 collaborative_offset=cursor.collaborative_offset,
             )),
             ([], unchanged_popular_cursor, False),
-            ([], cursor.new_last_id),
+            ([], cursor.new_last),
             ((), cursor.exploration_last_random_key),
         )
 
@@ -1688,7 +1703,7 @@ class BooksMainRecommendationsQH:
             popular_last_book_id=(
                 popular_cursor[1] if popular_cursor else cursor.popular_last_book_id
             ),
-            new_last_id=new_cursor,
+            new_last=new_cursor,
             exploration_last_random_key=exploration_cursor,
         )
 

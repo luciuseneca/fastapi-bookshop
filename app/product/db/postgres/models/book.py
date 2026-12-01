@@ -90,6 +90,13 @@ class BookModel(Base, IDMixin, TimestampMixin):
             "is_available",
             "random_key",
         ),
+
+        Index(
+            "ix_books_available_issue_year_id",
+            text("issue_year DESC NULLS LAST"),
+            "id",
+            postgresql_where=text("is_available IS TRUE"),
+        ),
     )
 
     slug: Mapped[str] = mapped_column(

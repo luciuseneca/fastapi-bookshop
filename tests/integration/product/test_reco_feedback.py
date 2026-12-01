@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -72,6 +73,47 @@ async def add_catalog(db_session: AsyncSession, count: int) -> tuple[list[UserMo
     db_session.add_all([*users, *books])
     await db_session.flush()
     return users, books
+
+
+@pytest.mark.asyncio
+async def test_new_recommendations_page_by_publication_year_after_old_catalog_import(db_session):
+    users, books = await add_catalog(db_session, count=18)
+    recent_books, undated_books, imported_books = books[:6], books[6:12], books[12:]
+    year = datetime.now(timezone.utc).year
+    for book in recent_books:
+        book.issue_year = year
+    for book in imported_books:
+        book.issue_year = 1985
+    await db_session.flush()
+
+    @asynccontextmanager
+    async def sessions():
+        yield db_session
+
+    source = BookMainNewReco(SimpleNamespace(session_factory=sessions))
+    profile = CustomerRecoProfileDTO(
+        user_id=users[0].id, top_categories=[], top_authors=[], category_scores={},
+        author_scores={}, recent_searches=[], interacted_books=[],
+    )
+    cursor = BookMainRecoCursorDTO.initial(seed=2, session_id="test")
+    picks, last = await source.get(1, cursor, profile, [])
+    assert picks[0] in {book.id for book in recent_books}
+
+    picked_ids = picks.copy()
+    for _ in books:
+        cursor = replace(cursor, page=cursor.page + 1, new_last=last)
+        picks, last = await source.get(1, cursor, profile, [])
+        if not picks:
+            break
+        picked_ids.extend(picks)
+
+    assert not picks
+    assert len(set(picked_ids)) == len(picked_ids)
+    assert set(picked_ids).intersection(book.id for book in imported_books)
+    assert set(picked_ids).intersection(book.id for book in undated_books)
+    year_by_id = {book.id: book.issue_year for book in books}
+    sort_keys = [(-(year_by_id[book_id] or 0), book_id) for book_id in picked_ids]
+    assert sort_keys == sorted(sort_keys)
 
 
 @pytest.mark.asyncio

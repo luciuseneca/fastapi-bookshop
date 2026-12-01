@@ -1,7 +1,7 @@
 import base64
 import json
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -11,6 +11,7 @@ from app.product.dto.book.main_reco import (
     BookBlenderSlotsDTO,
     BookMainRecoCursorDTO,
     BookPersonalizedRecoStatusDTO,
+    _sign,
 )
 from app.product.exception.book.invalid_reco_cursor import InvalidRecoCursorEXC
 from types import SimpleNamespace
@@ -82,7 +83,7 @@ def _make_cursor(**overrides) -> BookMainRecoCursorDTO:
         collaborative_offset=16,
         popular_last_score=0.5,
         popular_last_book_id=77,
-        new_last_id=100,
+        new_last=(2026, 100),
         exploration_last_random_key=999,
     )
     defaults.update(overrides)
@@ -99,6 +100,22 @@ def test_cursor_roundtrip_with_nones():
     cursor = BookMainRecoCursorDTO.initial(seed=1, session_id="s")
     decoded = BookMainRecoCursorDTO.decode(cursor.encode())
     assert decoded == cursor
+
+
+def test_cursor_roundtrip_with_unknown_publication_year():
+    cursor = _make_cursor(new_last=(None, 100))
+    assert BookMainRecoCursorDTO.decode(cursor.encode()) == cursor
+
+
+def test_cursor_decodes_legacy_new_source_position():
+    cursor = _make_cursor()
+    payload, _ = cursor.encode().rsplit(".", 1)
+    data = json.loads(base64.urlsafe_b64decode(payload))
+    data["nl"] = data.pop("nk")[1]
+    legacy_payload = base64.urlsafe_b64encode(json.dumps(data).encode()).decode()
+
+    decoded = BookMainRecoCursorDTO.decode(f"{legacy_payload}.{_sign(legacy_payload.encode())}")
+    assert decoded == replace(cursor, new_last=None)
 
 
 @pytest.mark.parametrize(
@@ -167,7 +184,7 @@ def test_weighted_sample_zero_weights():
 
 # --- cold candidates ---
 
-def _row(id, rating=None, *, total_ratings=None, sum_ratings=None, total_sales=None):
+def _row(id, rating=None, *, total_ratings=None, sum_ratings=None, total_sales=None, issue_year=None):
     return SimpleNamespace(
         id=id,
         category_id=1,
@@ -176,6 +193,7 @@ def _row(id, rating=None, *, total_ratings=None, sum_ratings=None, total_sales=N
         total_ratings=total_ratings,
         sum_ratings=sum_ratings,
         total_sales=total_sales,
+        issue_year=issue_year,
     )
 
 
@@ -212,10 +230,16 @@ def test_score_handles_nulls_and_normalizes():
         assert 0.0 <= c.freshness <= 1.0
 
 
-def test_score_freshness_higher_for_newer_ids():
-    rows = [_row(1), _row(100)]
+def test_score_freshness_uses_publication_year_and_treats_ties_equally():
+    rows = [
+        _row(1, issue_year=2026),
+        _row(2, issue_year=2026),
+        _row(100, issue_year=1985),
+        _row(101),
+    ]
     scored = {c.id: c for c in BookColdCandidatesProvider._score(rows)}
-    assert scored[100].freshness > scored[1].freshness
+    assert scored[1].freshness == scored[2].freshness == 1
+    assert scored[100].freshness == scored[101].freshness == 0
 
 
 def test_cold_weights_do_not_collapse_to_freshness():
@@ -348,26 +372,28 @@ def test_blender_dedupes_across_sources():
 
 
 @pytest.mark.parametrize(
-    ("source", "age_days", "category_id", "has_stats", "sales", "expected"),
+    ("source", "issue_year", "category_id", "has_stats", "sales", "expected"),
     [
-        (FeedSlot.NEW, 30, 1, False, 0, "new_read_category"),
-        (FeedSlot.NEW, 31, 1, False, 0, "store_selection"),
-        (FeedSlot.NEW, 1, 2, False, 0, "new_selected_category"),
-        (FeedSlot.NEW, 1, 3, False, 0, "new"),
-        (FeedSlot.POPULAR, 1, 1, True, 0, "popular"),
-        (FeedSlot.POPULAR, 1, 1, False, 3, "popular"),
-        (FeedSlot.POPULAR, 1, 1, False, 0, "store_selection"),
-        (FeedSlot.PERSONALIZED, 1, 2, False, 0, "personalized"),
-        (FeedSlot.PERSONALIZED, 1, 3, False, 0, "store_selection"),
-        (FeedSlot.EXPLORATION, 1, 1, False, 0, "exploration"),
+        (FeedSlot.NEW, 2026, 1, False, 0, "new_read_category"),
+        (FeedSlot.NEW, 1985, 1, False, 0, "store_selection"),
+        (FeedSlot.NEW, None, 1, False, 0, "store_selection"),
+        (FeedSlot.NEW, 2027, 1, False, 0, "store_selection"),
+        (FeedSlot.NEW, 2026, 2, False, 0, "new_selected_category"),
+        (FeedSlot.NEW, 2026, 3, False, 0, "new"),
+        (FeedSlot.POPULAR, 2026, 1, True, 0, "popular"),
+        (FeedSlot.POPULAR, 2026, 1, False, 3, "popular"),
+        (FeedSlot.POPULAR, 2026, 1, False, 0, "store_selection"),
+        (FeedSlot.PERSONALIZED, 2026, 2, False, 0, "personalized"),
+        (FeedSlot.PERSONALIZED, 2026, 3, False, 0, "store_selection"),
+        (FeedSlot.EXPLORATION, 2026, 1, False, 0, "exploration"),
     ],
 )
 def test_reason_uses_actual_source_and_available_evidence(
-    source, age_days, category_id, has_stats, sales, expected,
+    source, issue_year, category_id, has_stats, sales, expected,
 ):
     now = datetime(2026, 11, 29, tzinfo=timezone.utc)
     book = SimpleNamespace(
-        category_id=category_id, total_sales=sales, created_at=now - timedelta(days=age_days),
+        category_id=category_id, total_sales=sales, issue_year=issue_year, created_at=now,
     )
     assert _recommendation_reason(
         book,
@@ -408,7 +434,7 @@ async def test_current_exclusions_apply_to_a_reused_feed_cursor(new_exclusion):
         author_scores={}, recent_searches=[], interacted_books=[],
     )
     now = datetime.now(timezone.utc)
-    books = {i: SimpleNamespace(id=i, category_id=9, created_at=now) for i in (7, 8)}
+    books = {i: SimpleNamespace(id=i, category_id=9, issue_year=now.year) for i in (7, 8)}
     feedback = Mock(for_customer=AsyncMock(side_effect=[
         BookRecoFeedbackDTO(),
         BookRecoFeedbackDTO(hidden_ids=frozenset({7} if new_exclusion == "feedback" else ())),
@@ -427,7 +453,7 @@ async def test_current_exclusions_apply_to_a_reused_feed_cursor(new_exclusion):
     )
     personalized = Mock(get=AsyncMock(return_value=([], BookPersonalizedRecoStatusDTO("vector", 0, 0))))
     popular = Mock(get=AsyncMock(return_value=([], None, False)))
-    new = Mock(get=AsyncMock(return_value=([7, 8, 10], 7)))
+    new = Mock(get=AsyncMock(return_value=([7, 8, 10], (now.year, 10))))
     exploration = Mock(get=AsyncMock(return_value=([], None)))
     qh = BooksMainRecommendationsQH(
         user_reco_profile=Mock(get=AsyncMock(return_value=profile)),
@@ -497,7 +523,7 @@ async def test_exploration_experiment_reserves_actual_discovery_books(
     )
     now = datetime.now(timezone.utc)
     books = {
-        i: SimpleNamespace(id=i, category_id=9, created_at=now, total_sales=1)
+        i: SimpleNamespace(id=i, category_id=9, issue_year=now.year, total_sales=1)
         for i in (7, 8, 9)
     }
     discovery_kinds = {7: "new_author", 8: "outside_interests"}
@@ -523,7 +549,7 @@ async def test_exploration_experiment_reserves_actual_discovery_books(
             return_value=([7], BookPersonalizedRecoStatusDTO("vector", 0, 0)),
         )),
         popular=Mock(get=AsyncMock(return_value=([8], None, False))),
-        new=Mock(get=AsyncMock(return_value=([9], 9))),
+        new=Mock(get=AsyncMock(return_value=([9], (now.year, 9)))),
         exploration=exploration,
         blender=BookMainRecoBlender(),
         discovery_treatment_percent=percent,

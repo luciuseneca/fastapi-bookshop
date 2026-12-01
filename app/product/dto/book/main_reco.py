@@ -46,7 +46,7 @@ class BookMainRecoCursorDTO:
 
     popular_last_score: float | None = None
     popular_last_book_id: int | None = None
-    new_last_id: int | None = None
+    new_last: tuple[int | None, int] | None = None  # issue_year, id
     exploration_last_random_key: int | None = None
 
     def encode(self) -> str:
@@ -59,7 +59,7 @@ class BookMainRecoCursorDTO:
             "co":  self.collaborative_offset,
             "ps":  self.popular_last_score,
             "pb":  self.popular_last_book_id,
-            "nl":  self.new_last_id,
+            "nk":  self.new_last,
             "er":  self.exploration_last_random_key,
         }
 
@@ -81,6 +81,7 @@ class BookMainRecoCursorDTO:
 
         try:
             data = json.loads(base64.urlsafe_b64decode(payload.encode()))
+            new_last = data.get("nk")
             cursor = cls(
                 session_id=data["sid"],
                 seed=data["s"],
@@ -90,7 +91,9 @@ class BookMainRecoCursorDTO:
                 collaborative_offset=data.get("co", 0),
                 popular_last_score=data.get("ps"),
                 popular_last_book_id=data.get("pb"),
-                new_last_id=data.get("nl"),
+                # Старые курсоры содержат только ID: начинаем отбор новинок
+                # заново с исключением книг, уже выданных в этой сессии.
+                new_last=tuple(new_last) if new_last is not None else None,
                 exploration_last_random_key=data.get("er"),
             )
         except (
@@ -118,6 +121,15 @@ class BookMainRecoCursorDTO:
             and self.personalized_offset >= 0
             and isinstance(self.collaborative_offset, int)
             and self.collaborative_offset >= 0
+            and (
+                self.new_last is None
+                or (
+                    len(self.new_last) == 2
+                    and (self.new_last[0] is None or type(self.new_last[0]) is int)
+                    and type(self.new_last[1]) is int
+                    and self.new_last[1] > 0
+                )
+            )
         )
 
         if not is_valid:
