@@ -6,6 +6,9 @@ from collections import defaultdict
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from heapq import nlargest
+from qdrant_client.common.client_exceptions import QdrantException
+from qdrant_client.http.exceptions import ApiException
+
 from app.user.db.postgres.models import CustomerEventENUM
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import (
     CustomerEventSQLAlchemyREPO,
@@ -261,10 +264,18 @@ class CustomerPersonalBooksRecoProfile:
         if vector is not None:
             return replace(profile, vector=vector)
 
-        points = await self.user_reco_profile_qdrant_repo.get(
-            point_ids=[user_id],
-            with_vectors=True,
-        )
+        try:
+            points = await self.user_reco_profile_qdrant_repo.get(
+                point_ids=[user_id],
+                with_vectors=True,
+            )
+        except (ApiException, QdrantException, json.JSONDecodeError) as error:
+            logger.warning(
+                "Could not read recommendation vector from Qdrant (%s). Using profile without vector",
+                type(error).__name__,
+            )
+            return profile
+
         if not points:
             return profile
 
