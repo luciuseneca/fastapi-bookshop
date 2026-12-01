@@ -20,7 +20,10 @@ from app.user.exception.otp.issuance import OtpDeliveryUnavailableERR
 from app.user.services.domain.customer.update_creds import customer_update_credentials
 from app.user.services.domain.customer.validate.exists import is_customer_found, is_customer_not_found
 from app.user.services.domain.customer.validate.is_google import is_google_customer
-from app.user.services.infrastructure.customer.check_password import user_check_password, user_hash_password
+from app.user.services.infrastructure.customer.check_password import (
+    user_check_password_async,
+    user_hash_password_async,
+)
 from app.user.services.infrastructure.otp.auth_session import OtpAuthSession, otp_generate_session_id
 from app.user.services.infrastructure.otp.generate import generate_otp
 from app.user.services.infrastructure.taskiq.tasks.otp.send_otp_to_email import send_otp_email
@@ -53,7 +56,7 @@ class CustomerAuthenticationUC:
         if user.role == UserRoleENUM.MANAGER:
             raise CustomerInvalidCredentialsERR()
 
-        if is_google_customer(user) or not user_check_password(
+        if is_google_customer(user) or not await user_check_password_async(
             client_password=user_data.password,
             hashed_password=user.password,
         ):
@@ -104,7 +107,7 @@ class CustomerAuthenticationUC:
     async def _save_pending_customer(
         self, user: UserModel | None, user_data: CustomerRegisterREQT,
     ) -> None:
-        hashed_password = user_hash_password(user_data.password)
+        hashed_password = await user_hash_password_async(user_data.password)
         if is_customer_not_found(user):
             user = UserModel(
                 email=user_data.email,

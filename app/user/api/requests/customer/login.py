@@ -1,6 +1,8 @@
-import re
 from pydantic import BaseModel, field_validator
 from app.user.exception.customer.invalid_creds import CustomerInvalidEmailERR, CustomerInvalidPasswordERR
+
+from app.user.services.domain.customer.validate.password import is_valid_customer_password
+
 
 class CustomerLoginREQT(BaseModel):
     email: str
@@ -18,8 +20,6 @@ class CustomerLoginREQT(BaseModel):
     @field_validator("password")
     @classmethod
     def check_password(cls, password: str) -> str:
-        password_regex = r'^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,70}$'
-        
-        if re.match(password_regex, password):
+        if is_valid_customer_password(password):
             return password
         raise CustomerInvalidPasswordERR()

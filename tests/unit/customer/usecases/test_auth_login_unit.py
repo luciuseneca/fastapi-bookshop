@@ -22,7 +22,7 @@ async def test_login_success(
     fake_otp_repository.finish_publication.return_value = 120
 
     with patch(
-        "app.user.services.usecase.customer.authentication.user_check_password",
+        "app.user.services.usecase.customer.authentication.user_check_password_async",
         return_value=True,
     ), patch(
         "app.user.services.usecase.customer.authentication.generate_otp",
@@ -63,7 +63,7 @@ async def test_login_otp_not_expired(
     fake_otp_repository.create.side_effect = OtpNotExpiredERR()
 
     with patch(
-        "app.user.services.usecase.customer.authentication.user_check_password",
+        "app.user.services.usecase.customer.authentication.user_check_password_async",
         return_value=True,
     ):
         with pytest.raises(OtpNotExpiredERR):
@@ -82,7 +82,7 @@ async def test_login_releases_only_publication_lease_if_enqueue_fails(
     fake_otp_repository.create.return_value = OtpAttempt(session_id, 120)
     fake_otp_repository.claim_publication.return_value = ("claimed", 120)
     with patch(
-        "app.user.services.usecase.customer.authentication.user_check_password",
+        "app.user.services.usecase.customer.authentication.user_check_password_async",
         return_value=True,
     ), patch(
         "app.user.services.usecase.customer.authentication.send_otp_email.kiq",

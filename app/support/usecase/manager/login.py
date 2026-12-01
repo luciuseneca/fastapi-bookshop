@@ -5,7 +5,7 @@ from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.customer.invalid_creds import CustomerInvalidCredentialsERR
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
-from app.user.services.infrastructure.customer.check_password import user_check_password
+from app.user.services.infrastructure.customer.check_password import user_check_password_async
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_time_conf
 from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER
 from app.support.api.requests.manager_login import ManagerLoginREQT
@@ -31,16 +31,10 @@ class ManagerLoginUC:
         if manager is None or manager.status != UserStatusENUM.ACTIVE or not manager.password:
             raise CustomerInvalidCredentialsERR()
 
-        try:
-            password_valid = user_check_password(
-                client_password=login_data.password,
-                hashed_password=manager.password,
-            )
-        except ValueError:
-            # в БД лежит не bcrypt-хэш — считаем креды невалидными
-            password_valid = False
-
-        if not password_valid:
+        if not await user_check_password_async(
+            client_password=login_data.password,
+            hashed_password=manager.password,
+        ):
             raise CustomerInvalidCredentialsERR()
 
         user_id = str(manager.id)

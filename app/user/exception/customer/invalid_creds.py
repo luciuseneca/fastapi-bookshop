@@ -17,5 +17,8 @@ class CustomerInvalidNameERR(AppException):
 
 
 class CustomerInvalidPasswordERR(AppException):
-    msg = 'the password must be at least 8 and no more than 70 characters long. It must contain a capital letter, at least one number, and a special character (#?!@$%^&*-)'
+    msg = (
+        "the password must be between 8 and 70 characters and at most 72 UTF-8 bytes. "
+        "It must contain uppercase and lowercase letters, a number, and a special character (#?!@$%^&*-)"
+    )
     code = 400

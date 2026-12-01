@@ -3,7 +3,7 @@ from fastapi import Request
 from sqlalchemy import select
 from app.core.config.base import get_settings
 from app.core.db.postgres import db_helper
-from app.user.services.infrastructure.customer.check_password import user_check_password
+from app.user.services.infrastructure.customer.check_password import user_check_password_async
 from app.user.db.postgres.models import UserModel, UserRoleENUM, UserStatusENUM
 
 class AdminAuth(AuthenticationBackend):
@@ -13,7 +13,7 @@ class AdminAuth(AuthenticationBackend):
         email = form.get("email")
         password = form.get("password")
 
-        if not email or not password:
+        if not isinstance(email, str) or not isinstance(password, str) or not email or not password:
             return False
 
         async with db_helper.session_factory() as session:
@@ -25,10 +25,7 @@ class AdminAuth(AuthenticationBackend):
                 return False
             if user.role != UserRoleENUM.ADMIN:
                 return False
-            if not user_check_password(
-                password,
-                user.password
-            ):
+            if not await user_check_password_async(password, user.password):
                 return False
 
             request.session.update(
