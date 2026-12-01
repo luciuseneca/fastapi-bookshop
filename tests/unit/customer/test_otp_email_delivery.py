@@ -1,3 +1,4 @@
+import logging
 import smtplib
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, call
@@ -93,14 +94,19 @@ async def test_legacy_task_requires_an_active_session_with_the_same_code(deliver
     ("smtps", 465, "SMTP_SSL"),
     ("smtp", 587, "SMTP"),
 ])
-def test_smtp_connections_have_a_timeout(monkeypatch, scheme, port, connection_type):
+def test_smtp_connections_have_a_timeout(monkeypatch, caplog, scheme, port, connection_type):
     settings = SimpleNamespace(smtp=SimpleNamespace(dsn=f"{scheme}://smtp.example.org"))
     monkeypatch.setattr(send_email, "get_settings", lambda: settings)
     connection = Mock()
     monkeypatch.setattr(smtplib, connection_type, connection)
 
-    send_email.send_letter_to_email("body", "subject", "from@example.org", "to@example.org")
+    with caplog.at_level(logging.INFO, logger=send_email.__name__):
+        send_email.send_letter_to_email("body", "subject", "from@example.org", "to@example.org")
 
+    assert "smtp_delivery_attempt operation_id=" in caplog.text
+    assert "outcome=sent duration_ms=" in caplog.text
+    assert "from@example.org" not in caplog.text
+    assert "to@example.org" not in caplog.text
     connection.assert_called_once_with("smtp.example.org", port, timeout=send_email.SMTP_TIMEOUT_SECONDS)
     connection.return_value.sendmail.assert_called_once()
     connection.return_value.close.assert_called_once()
@@ -114,8 +120,9 @@ def test_smtp_connections_have_a_timeout(monkeypatch, scheme, port, connection_t
      TemporaryEmailDeliveryError),
     (smtplib.SMTPRecipientsRefused({"to@example.org": (550, b"internal-diagnostic")}), EmailDeliveryError),
     (smtplib.SMTPAuthenticationError(535, b"internal-diagnostic"), EmailDeliveryError),
+    (UnicodeEncodeError("ascii", "\u0130", 0, 1, "internal-diagnostic"), EmailDeliveryError),
 ])
-def test_smtp_errors_are_classified_and_sanitized(monkeypatch, smtp_error, error_type):
+def test_smtp_errors_are_classified_and_sanitized(monkeypatch, caplog, smtp_error, error_type):
     settings = SimpleNamespace(smtp=SimpleNamespace(dsn="smtp://smtp.example.org"))
     monkeypatch.setattr(send_email, "get_settings", lambda: settings)
     smtp = Mock()
@@ -128,6 +135,11 @@ def test_smtp_errors_are_classified_and_sanitized(monkeypatch, smtp_error, error
     assert type(caught.value) is error_type
     assert "internal-diagnostic" not in str(caught.value)
     assert "to@example.org" not in str(caught.value)
+    outcome = "temporary_failure" if error_type is TemporaryEmailDeliveryError else "permanent_failure"
+    assert "smtp_delivery_attempt operation_id=" in caplog.text
+    assert f"outcome={outcome} duration_ms=" in caplog.text
+    assert "internal-diagnostic" not in caplog.text
+    assert "to@example.org" not in caplog.text
 
 
 @pytest.mark.asyncio

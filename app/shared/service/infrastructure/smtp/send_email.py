@@ -1,10 +1,13 @@
 import errno
+import logging
 import smtplib
 import socket
 import ssl
 from contextlib import suppress
 from email.mime.text import MIMEText
+from time import perf_counter
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from app.core.config.base import get_settings
 from app.core.config.shared.smtp.gmail_metadata import (
@@ -13,6 +16,7 @@ from app.core.config.shared.smtp.gmail_metadata import (
     GMAIL_SUBJECT,
 )
 
+logger = logging.getLogger(__name__)
 SMTP_TIMEOUT_SECONDS = 10
 TEMPORARY_NETWORK_ERRORS = {
     errno.EHOSTUNREACH,
@@ -61,6 +65,8 @@ def send_letter_to_email(
     smtp_user = parsed.username
     smtp_pass = parsed.password
 
+    operation_id = uuid4()
+    started_at = perf_counter()
     smtp = None
     try:
         if parsed.scheme == "smtps":
@@ -73,11 +79,24 @@ def send_letter_to_email(
             smtp.login(smtp_user, smtp_pass)
 
         smtp.sendmail(msg[GMAIL_LETTER_FROM], [msg[GMAIL_LETTER_TO]], msg.as_string())
-    except OSError as error:
-        # SMTP replies may contain addresses or message contents.
-        if _is_temporary(error):
+    except (OSError, UnicodeError) as error:
+        # SMTP replies and encoding errors may contain addresses or message contents.
+        temporary = isinstance(error, OSError) and _is_temporary(error)
+        logger.warning(
+            "smtp_delivery_attempt operation_id=%s outcome=%s duration_ms=%.1f",
+            operation_id,
+            "temporary_failure" if temporary else "permanent_failure",
+            (perf_counter() - started_at) * 1000,
+        )
+        if temporary:
             raise TemporaryEmailDeliveryError("Temporary SMTP delivery failure") from None
         raise EmailDeliveryError("SMTP delivery failed") from None
+    else:
+        logger.info(
+            "smtp_delivery_attempt operation_id=%s outcome=sent duration_ms=%.1f",
+            operation_id,
+            (perf_counter() - started_at) * 1000,
+        )
     finally:
         if smtp is not None:
             with suppress(OSError):
