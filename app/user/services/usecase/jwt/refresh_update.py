@@ -2,11 +2,11 @@ from app.core.config.user.jwt.refresh_session_time import jwt_refresh_session_ti
 from app.core.config.user.jwt.roles import client_role_to_jwt_role
 from app.user.db.postgres.models import UserStatusENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
+from app.user.dto.customer.authorized import CustomerAuthorizedDTO
 from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.user.exception.jwt.replay_detected import JwtRefreshReplayDetectedERR
-from app.user.services.infrastructure.jwt.decode import jwt_decode_refresh
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession, RefreshRotationResult
 
@@ -22,8 +22,8 @@ class JwtRefreshTokenUpdateUC:
         self.jwt_refresh_session = jwt_refresh_session
         self.user_repository = user_repository
 
-    async def execute(self, refresh_token: str) -> tuple[str, str]:
-        payload = jwt_decode_refresh(refresh_token)
+    async def execute(self, payload: CustomerAuthorizedDTO) -> tuple[str, str]:
+        """Rotate a refresh session using claims verified at the API boundary."""
         user_id = str(payload.sub)
 
         # Берём актуальные статус и роль из БД перед выпуском токенов.

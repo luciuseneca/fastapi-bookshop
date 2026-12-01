@@ -14,11 +14,10 @@ from app.support.api.requests.manager_login import ManagerLoginREQT
 from app.support.db.sqlalchemy.repositories.manager import ManagerSQLAlchemyRepository
 from app.support.usecase.manager.login import ManagerLoginUC
 from app.user.db.postgres.models import UserRoleENUM
-from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.exception.jwt.invalid import JwtInvalidERR
 from app.user.exception.jwt.replay_detected import JwtRefreshReplayDetectedERR
-from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode, jwt_decode_refresh
 from app.user.services.infrastructure.jwt.encode import jwt_encode
 from app.user.services.infrastructure.jwt.refresh_session import RefreshRotationResult
 
@@ -28,9 +27,9 @@ async def test_jwt_refresh_update_success(
     jwt_refresh_update_usecase, start_refresh_session, current_refresh_jti, customer_db,
 ):
     refresh = await start_refresh_session(str(customer_db.id))
-    original = jwt_decode(refresh)
+    original = jwt_decode_refresh(refresh)
 
-    new_access, new_refresh = await jwt_refresh_update_usecase.execute(refresh)
+    new_access, new_refresh = await jwt_refresh_update_usecase.execute(original)
     new_payload = jwt_decode(new_refresh)
 
     assert jwt_decode(new_access).role == AUTHORIZED_CUSTOMER
@@ -49,23 +48,9 @@ async def test_jwt_refresh_update_rejects_missing_session(
     missing = jwt_generator.refresh_token(JWTRefreshTokenDTO(sub=user_id))
 
     with pytest.raises(JwtInvalidERR):
-        await jwt_refresh_update_usecase.execute(missing)
+        await jwt_refresh_update_usecase.execute(jwt_decode_refresh(missing))
 
-    await jwt_refresh_update_usecase.execute(active)
-
-
-@pytest.mark.asyncio
-async def test_access_token_is_rejected_by_refresh(
-    jwt_refresh_update_usecase, jwt_generator, start_refresh_session, customer_db,
-):
-    user_id = str(customer_db.id)
-    active = await start_refresh_session(user_id)
-    access = jwt_generator.access_token(JWTAccessTokenDTO(sub=user_id, role=AUTHORIZED_CUSTOMER))
-
-    with pytest.raises(JwtInvalidERR):
-        await jwt_refresh_update_usecase.execute(access)
-
-    await jwt_refresh_update_usecase.execute(active)
+    await jwt_refresh_update_usecase.execute(jwt_decode_refresh(active))
 
 
 @pytest.mark.asyncio
@@ -75,6 +60,7 @@ async def test_concurrent_refresh_revokes_only_reused_session(
     user_id = str(customer_db.id)
     refresh = await start_refresh_session(user_id)
     other_refresh = await start_refresh_session(user_id)
+    payload = jwt_decode_refresh(refresh)
     barrier = asyncio.Barrier(2)
 
     async def get_active_user(_):
@@ -85,8 +71,8 @@ async def test_concurrent_refresh_revokes_only_reused_session(
         patch.setattr(jwt_refresh_update_usecase.user_repository, "get_by_id", get_active_user)
         results = await asyncio.wait_for(
             asyncio.gather(
-                jwt_refresh_update_usecase.execute(refresh),
-                jwt_refresh_update_usecase.execute(refresh),
+                jwt_refresh_update_usecase.execute(payload),
+                jwt_refresh_update_usecase.execute(payload),
                 return_exceptions=True,
             ),
             timeout=5,
@@ -94,8 +80,8 @@ async def test_concurrent_refresh_revokes_only_reused_session(
 
     assert sum(isinstance(result, tuple) for result in results) == 1
     assert sum(isinstance(result, JwtRefreshReplayDetectedERR) for result in results) == 1
-    assert await current_refresh_jti(jwt_decode(refresh)) is None
-    await jwt_refresh_update_usecase.execute(other_refresh)
+    assert await current_refresh_jti(payload) is None
+    await jwt_refresh_update_usecase.execute(jwt_decode_refresh(other_refresh))
 
 
 @pytest.mark.asyncio
@@ -115,19 +101,19 @@ async def test_legacy_refresh_migrates_and_replay_revokes_its_descendants(
     await redis_connection.zadd(index, {legacy_jti: time.time()})
 
     other_refresh = await start_refresh_session(user_id)
-    _, migrated = await jwt_refresh_update_usecase.execute(legacy)
-    _, descendant = await jwt_refresh_update_usecase.execute(migrated)
+    _, migrated = await jwt_refresh_update_usecase.execute(jwt_decode_refresh(legacy))
+    _, descendant = await jwt_refresh_update_usecase.execute(jwt_decode_refresh(migrated))
     assert jwt_decode(descendant).session_id == legacy_jti
     assert not await redis_connection.exists(legacy_key)
     assert await redis_connection.zscore(index, legacy_jti) is None
 
     with pytest.raises(JwtRefreshReplayDetectedERR):
-        await jwt_refresh_update_usecase.execute(legacy)
+        await jwt_refresh_update_usecase.execute(jwt_decode_refresh(legacy))
 
     with pytest.raises(JwtInvalidERR):
-        await jwt_refresh_update_usecase.execute(descendant)
+        await jwt_refresh_update_usecase.execute(jwt_decode_refresh(descendant))
 
-    await jwt_refresh_update_usecase.execute(other_refresh)
+    await jwt_refresh_update_usecase.execute(jwt_decode_refresh(other_refresh))
 
 
 @pytest.mark.asyncio
@@ -159,9 +145,9 @@ async def test_manager_login_creates_refresh_session_and_rotation_preserves_role
     tokens = await manager_login.execute(
         ManagerLoginREQT(email=customer_db.email, password=user_test_conf.password),
     )
-    original = jwt_decode(tokens.refresh_token)
+    original = jwt_decode_refresh(tokens.refresh_token)
 
-    access, refresh = await jwt_refresh_update_usecase.execute(tokens.refresh_token)
+    access, refresh = await jwt_refresh_update_usecase.execute(original)
 
     assert original.session_id
     assert jwt_decode(refresh).session_id == original.session_id

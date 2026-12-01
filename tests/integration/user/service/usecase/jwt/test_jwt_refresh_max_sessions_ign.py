@@ -4,7 +4,7 @@ import pytest
 
 from app.core.config.user.jwt.refresh_session_time import jwt_refresh_user_sessions_conf
 from app.user.exception.jwt.invalid import JwtInvalidERR
-from app.user.services.infrastructure.jwt.decode import jwt_decode
+from app.user.services.infrastructure.jwt.decode import jwt_decode_refresh
 
 
 @pytest.mark.asyncio
@@ -19,10 +19,10 @@ async def test_refresh_sessions_limit_removes_oldest(
     newest = await start_refresh_session(user_id)
 
     with pytest.raises(JwtInvalidERR):
-        await jwt_refresh_update_usecase.execute(oldest)
+        await jwt_refresh_update_usecase.execute(jwt_decode_refresh(oldest))
 
-    await jwt_refresh_update_usecase.execute(other)
-    await jwt_refresh_update_usecase.execute(newest)
+    await jwt_refresh_update_usecase.execute(jwt_decode_refresh(other))
+    await jwt_refresh_update_usecase.execute(jwt_decode_refresh(newest))
 
 
 @pytest.mark.asyncio
@@ -37,5 +37,5 @@ async def test_concurrent_logins_respect_session_limit(
 
     index = jwt_refresh_user_sessions_conf(user_id)
     assert await redis_connection.zcard(index) == limit
-    current_jtis = [await current_refresh_jti(jwt_decode(token)) for token in tokens]
+    current_jtis = [await current_refresh_jti(jwt_decode_refresh(token)) for token in tokens]
     assert sum(jti is not None for jti in current_jtis) == limit

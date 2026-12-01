@@ -10,9 +10,11 @@ from fastapi import FastAPI, status
 from app.core.config.base import get_settings
 from app.core.config.user.jwt.csrf import CSRF_COOKIE_CONF, CSRF_COOKIE_NAME, CSRF_HEADER_NAME
 from app.core.config.user.jwt.httponly_cookie import JWT_REFRESH_COOKIE_CONF
+from app.core.config.user.jwt.roles import AUTHORIZED_CUSTOMER
 from app.core.error_handlers import register_error_handlers
 from app.user.api.routers.customer import customer_router
 from app.user.api.routers.token import jwt_router
+from app.user.dto.jwt.access import JWTAccessTokenDTO
 from app.user.dto.jwt.refresh import JWTRefreshTokenDTO
 from app.user.services.infrastructure.jwt.decode import jwt_decode
 from app.user.services.usecase.customer.logout import CustomerLogoutUC
@@ -132,6 +134,25 @@ async def test_invalid_refresh_clears_cookies(auth_client, token):
     expected_status = status.HTTP_401_UNAUTHORIZED if token == "invalid-token" else status.HTTP_403_FORBIDDEN
     assert response.status_code == expected_status
     assert_auth_cookies_cleared(response, auth_client)
+
+
+@pytest.mark.asyncio
+async def test_access_token_is_rejected_by_refresh(
+    auth_client, jwt_generator, start_refresh_session, customer_db,
+):
+    user_id = str(customer_db.id)
+    active = await start_refresh_session(user_id)
+    access = jwt_generator.access_token(JWTAccessTokenDTO(sub=user_id, role=AUTHORIZED_CUSTOMER))
+    set_cookies(auth_client, access)
+
+    response = await auth_client.post(REFRESH_PATH, headers=csrf_headers(auth_client))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert_auth_cookies_cleared(response, auth_client)
+
+    set_cookies(auth_client, active)
+    rotated = await auth_client.post(REFRESH_PATH, headers=csrf_headers(auth_client))
+    assert rotated.status_code == status.HTTP_200_OK
 
 
 @pytest.mark.asyncio
