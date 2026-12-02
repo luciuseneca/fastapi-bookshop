@@ -221,7 +221,17 @@ class ReconcileOrderCheckout:
             return ReconciliationOutcome.UNCHANGED
 
         if not (checkout.succeeded or checkout.expired or failed):
-            if checkout.status == "open" and checkout.payment_status == "unpaid" and checkout.url:
+            if checkout.status == "complete" and checkout.payment_status == "unpaid":
+                payment.transaction_id = checkout.session_id
+                payment.stripe_checkout_request = None
+                payment.stripe_checkout_url = None
+                payment.stripe_checkout_expired = False
+            elif (
+                checkout.status == "open"
+                and checkout.payment_status == "unpaid"
+                and checkout.url
+                and payment.stripe_checkout_expired is None
+            ):
                 payment.transaction_id = checkout.session_id
                 payment.stripe_checkout_request = None
                 payment.stripe_checkout_url = checkout.url
@@ -232,6 +242,7 @@ class ReconcileOrderCheckout:
         payment.currency = checkout.currency
         payment.stripe_checkout_request = None
         payment.stripe_checkout_url = None
+        payment.stripe_checkout_expired = checkout.expired
         if checkout.expired or failed:
             await cancel_checkout_reservation(order, self._book_repository)
             return ReconciliationOutcome.CANCELED

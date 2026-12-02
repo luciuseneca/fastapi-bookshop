@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+
+{% block title %}Статус оплаты{% endblock %}
+
+{% block content %}
+<div class="container" id="order-checkout-status" data-order-id="{{ order_id }}">
+    <h1 class="page-title">Статус оплаты</h1>
+    <section class="card checkout-status-card">
+        <p id="checkout-status-message" role="status">Проверяем состояние оплаты…</p>
+        <div class="checkout-status-actions">
+            <a class="btn" id="checkout-resume" rel="noreferrer" hidden>Продолжить оплату</a>
+            <button type="button" class="btn" id="checkout-retry" hidden>Повторить оформление</button>
+            <button type="button" class="btn btn-outline" id="checkout-refresh" hidden>Проверить ещё раз</button>
+            <a class="btn btn-ghost" href="/cart">В корзину</a>
+        </div>
+        <noscript>Для проверки оплаты включите JavaScript.</noscript>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', path='/js/order-payment.js') }}"></script>
+{% endblock %}

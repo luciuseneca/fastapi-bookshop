@@ -46,6 +46,10 @@
     }
 
     function checkoutButton() {
+        if (Number.isSafeInteger(checkoutIntent?.orderId) && checkoutIntent.orderId > 0) {
+            return `<a class="btn btn-block" style="margin-top:1rem;"
+                       href="/orders/${checkoutIntent.orderId}">Открыть заказ №${checkoutIntent.orderId}</a>`;
+        }
         const label = checkoutInFlight ? "Проверяем заказ…" : checkoutIntent
             ? "Продолжить оформление" : `Оформить заказ${selected.size ? ` (${selected.size})` : ""}`;
         const disabled = checkoutInFlight || (!checkoutIntent && !selected.size);
@@ -90,7 +94,7 @@
             return `
             <aside class="card summary-card">
                 ${checkoutButton()}
-                <div class="selection-hint">Продолжим с товарами и количеством из первой попытки.</div>
+                ${checkoutIntent.orderId ? "" : '<div class="selection-hint">Продолжим с товарами и количеством из первой попытки.</div>'}
             </aside>`;
         }
         const sel = items.filter(it => selected.has(it.book.id));
@@ -209,22 +213,12 @@
                 headers: { "Idempotency-Key": checkoutIntent.key },
                 json: { items: checkoutIntent.items },
             });
-            if (result.checkout_url) {
-                location.href = result.checkout_url;
-            } else if (result.order_status === "pending" && result.payment_status === "pending") {
-                toast(`Заказ №${result.order_id} обрабатывается. Нажмите «Продолжить оформление» чуть позже.`);
-            } else {
-                saveCheckoutIntent(null);
-                if (["paid", "shipped", "delivered"].includes(result.order_status)) {
-                    toast(`Заказ №${result.order_id} оплачен`, "success");
-                } else if (result.order_status === "refund_required") {
-                    toast(`Оплата заказа №${result.order_id} получена. Заказ ожидает возврата средств.`);
-                } else {
-                    toast(`Заказ №${result.order_id} больше недоступен для оплаты`);
-                }
-            }
+            saveCheckoutIntent({ ...checkoutIntent, orderId: result.order_id });
+            location.href = result.checkout_url || `/orders/${result.order_id}`;
         } catch (err) {
-            if (err.status === 422 || ["checkout_stock_unavailable", "checkout_idempotency_conflict"].includes(err.code)) {
+            if ([400, 422].includes(err.status) || [
+                "checkout_stock_unavailable", "checkout_idempotency_conflict", "checkout_reservation_limit",
+            ].includes(err.code)) {
                 saveCheckoutIntent(null);
             }
             toast(err.message, "error");
@@ -233,6 +227,10 @@
             render();
         }
     }
+
+    window.addEventListener("pageshow", ({ persisted }) => {
+        if (persisted && checkoutIntent?.orderId && !readCheckoutIntent()) location.reload();
+    });
 
     try {
         const cart = await apiFetch("/books/cart/by/user", { auth: "required" });

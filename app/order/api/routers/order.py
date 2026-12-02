@@ -7,20 +7,25 @@ from fastapi import (
     Depends,
     Header,
     HTTPException,
+    Query,
     Request,
+    Response,
     status,
 )
+from fastapi.responses import HTMLResponse
 from sqlalchemy.exc import DBAPIError
 
 from app.user.api.dependencies import auth_customer
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
 from app.core.config.base import get_settings
 from app.order.api.requests.order.create import OrderCreateREQT
+from app.order.api.routers.pages import OrderPathID, render_checkout_status_page
 from app.order.db.models.order import OrderStatusENUM, PaymentStatusENUM
 from app.order.dto.order.checkout import CheckoutResultDTO
 from app.order.dto.order.stripe_checkout import StripeCheckoutWebhook
 from app.order.dto.order.stripe_post_payment import StripePostPaymentWebhook
 from app.order.usecase.order.buy_cart import BuyCart
+from app.order.usecase.order.customer_checkout import CustomerOrderCheckout, OrderCheckoutStatusDTO
 from app.order.usecase.order.purchase import BuyBooks
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 
@@ -143,17 +148,43 @@ async def stripe_webhook_router(
     return {"status": "ok"}
 
 
-@order_router.get(
-    "/success",
-    summary="Страница Успешной Оплаты",
-)
-async def order_success_router(order_id: int):
-    return {"message": f"Заказ {order_id} успешно оплачен!"}
+@order_router.get("/success", response_class=HTMLResponse, include_in_schema=False)
+@order_router.get("/cancel", response_class=HTMLResponse, include_in_schema=False)
+async def checkout_return_router(
+    request: Request,
+    order_id: Annotated[int, Query(gt=0, le=2_147_483_647)],
+) -> HTMLResponse:
+    return render_checkout_status_page(request, order_id)
 
 
-@order_router.get(
-    "/cancel",
-    summary="Страница Отмены Оплаты",
-)
-async def order_cancel_router(order_id: int):
-    return {"message": f"Оплата заказа {order_id} отменена"}
+@order_router.get("/{order_id}/status", summary="Статус оплаты заказа")
+@inject
+async def checkout_status_router(
+    order_id: OrderPathID,
+    response: Response,
+    checkout: FromDishka[CustomerOrderCheckout],
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> OrderCheckoutStatusDTO:
+    return _customer_checkout_response(await checkout.get(order_id, user.sub), response)
+
+
+@order_router.post("/{order_id}/checkout", summary="Повторить создание сессии оплаты заказа")
+@inject
+async def retry_checkout_router(
+    order_id: OrderPathID,
+    response: Response,
+    checkout: FromDishka[CustomerOrderCheckout],
+    user: CustomerAuthorizedREQT = Depends(auth_customer),
+) -> OrderCheckoutStatusDTO:
+    return _customer_checkout_response(await checkout.retry(order_id, user.sub), response)
+
+
+def _customer_checkout_response(result: OrderCheckoutStatusDTO | None, response: Response) -> OrderCheckoutStatusDTO:
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="order not found",
+            headers={"Cache-Control": "no-store"},
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return result

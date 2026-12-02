@@ -133,6 +133,10 @@ img { max-width: 100%; display: block; }
 .interests-options, .interests-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .interests-actions { margin-top: .85rem; }
 .interests-actions [hidden], .interests-retry[hidden] { display: none; }
+
+.checkout-status-card { padding: 1.5rem; }
+.checkout-status-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.checkout-status-actions [hidden] { display: none; }
 .interests-option {
     display: flex;
     align-items: center;

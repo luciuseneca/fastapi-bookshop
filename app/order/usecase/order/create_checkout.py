@@ -33,9 +33,15 @@ def _creation_window_open(now: datetime, reserved_at: datetime, expires_at: int,
 
 def checkout_result(order: OrderModel) -> CheckoutResultDTO:
     payment = order.payment
-    checkout_open = order.status == OrderStatusENUM.PENDING and (
-        payment.stripe_checkout_expires_at is None
-        or datetime.now(timezone.utc) < payment.stripe_checkout_expires_at
+    checkout_open = (
+        order.status == OrderStatusENUM.PENDING
+        and payment.status == PaymentStatusENUM.PENDING
+        and payment.transaction_id is not None
+        and payment.stripe_checkout_expired is None
+        and (
+            payment.stripe_checkout_expires_at is None  # Linked legacy sessions lack a saved deadline.
+            or datetime.now(timezone.utc) < payment.stripe_checkout_expires_at
+        )
     )
     return CheckoutResultDTO(
         order_id=order.id,
@@ -158,8 +164,14 @@ class CreateOrderCheckout:
                     )
                     payment.transaction_id = created.session_id
                     payment.stripe_checkout_request = None
-                    payment.stripe_checkout_expires_at = created.expires_at
-                    if created.status == "open" and datetime.now(timezone.utc) < expires_at:
+                    payment.stripe_checkout_expires_at = expires_at
+                    if created.status == "complete":
+                        payment.stripe_checkout_expired = False
+                    if (
+                        created.status == "open"
+                        and created.payment_status == "unpaid"
+                        and datetime.now(timezone.utc) < expires_at
+                    ):
                         payment.stripe_checkout_url = created.url
                     outcome = "session_bound"
                 else:

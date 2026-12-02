@@ -280,8 +280,15 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         self,
         order_id: int,
         user_id: int,
+        *,
+        load_items: bool = True,
     ) -> Optional[OrderModel]:
-        stmt = self._detail_query().where(
+        query = self._detail_query() if load_items else (
+            select(self.model)
+            .options(joinedload(self.model.payment))
+            .execution_options(populate_existing=True)
+        )
+        stmt = query.where(
             self.model.id == order_id,
             self.model.user_id == user_id,
         )
