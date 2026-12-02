@@ -1,4 +1,6 @@
 from datetime import datetime
+
+from starlette.requests import Request
 from sqladmin import ModelView
 from app.admin.column_type_formatters import datetime_format
 from app.admin.order.filters import (
@@ -10,8 +12,12 @@ from app.order.db.models.order import (
     AddressModel,
     OrderItemModel,
     OrderModel,
+    OrderStatusENUM,
     PaymentModel,
 )
+from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.usecase.order.fulfillment import update_fulfillment
+from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
 
 class OrderAdmin(ModelView, model=OrderModel):
@@ -19,10 +25,14 @@ class OrderAdmin(ModelView, model=OrderModel):
     name_plural = "Orders"
     icon = "fa-solid fa-box"
     identity = "order"
+    can_create = False
+    can_delete = False
 
     admin_ignored_fields = [
         "items",
         "payment",
+        "user",
+        "address",
     ]
 
     column_labels = {
@@ -67,26 +77,20 @@ class OrderAdmin(ModelView, model=OrderModel):
         OrderModel.request_fingerprint,
     ]
 
-    # form
-    form_columns = [
-        OrderModel.total_amount,
-        OrderModel.status,
-        OrderModel.user,
-        OrderModel.address,
-    ]
-
-    form_ajax_refs = {
-        "user": {
-            "fields": ("email",),
-            "order_by": "id",
-            "limit": 5,
-        },
-        "address": {
-            "fields": ("city", "street"),
-            "order_by": "id",
-            "limit": 5,
+    form_columns = [OrderModel.status]
+    form_args = {
+        "status": {
+            "description": "Set shipped after dispatch, then delivered after receipt.",
+            "coerce": lambda value: OrderStatusENUM(value).value,
         },
     }
+
+    async def update_model(self, request: Request, pk: str, data: dict) -> OrderModel:
+        async with self.session_maker(expire_on_commit=False) as session:
+            return await update_fulfillment(
+                SQLAlchemyTransaction(session), OrderSQLAlchemyRepository(session),
+                int(pk), OrderStatusENUM(data["status"]),
+            )
 
 
 class OrderItemAdmin(ModelView, model=OrderItemModel):
@@ -94,8 +98,11 @@ class OrderItemAdmin(ModelView, model=OrderItemModel):
     name_plural = "Order Items"
     icon = "fa-solid fa-boxes-stacked"
     identity = "order_item"
+    can_create = False
+    can_edit = False
+    can_delete = False
 
-    admin_ignored_fields = []
+    admin_ignored_fields = ["order", "book"]
 
     column_labels = {
         OrderItemModel.order_id: "order ID",
@@ -131,35 +138,21 @@ class OrderItemAdmin(ModelView, model=OrderItemModel):
     page_size = 25
     page_size_options = [25, 50, 100, 200]
 
-    # form
-    form_columns = [
-        OrderItemModel.quantity,
-        OrderItemModel.price,
-        OrderItemModel.order,
-        OrderItemModel.book,
-    ]
-
-    form_ajax_refs = {
-        "order": {
-            "fields": ("id",),
-            "order_by": "id",
-            "limit": 5,
-        },
-        "book": {
-            "fields": ("title",),
-            "order_by": "id",
-            "limit": 5,
-        },
-    }
-
 
 class PaymentAdmin(ModelView, model=PaymentModel):
     name = "Payment"
     name_plural = "Payments"
     icon = "fa-solid fa-credit-card"
     identity = "payment"
+    can_create = False
+    can_edit = False
+    can_delete = False
 
-    admin_ignored_fields = []
+    admin_ignored_fields = [
+        "order", "stripe_checkout_attempt_id", "stripe_checkout_started_at", "stripe_checkout_rejected_at",
+        "stripe_reconciliation_token", "stripe_reconciliation_lease_until", "stripe_checkout_request",
+        "stripe_checkout_url",
+    ]
 
     column_labels = {
         PaymentModel.order_id: "order ID",
@@ -182,6 +175,7 @@ class PaymentAdmin(ModelView, model=PaymentModel):
         PaymentModel.method,
         PaymentModel.status,
         PaymentModel.transaction_id,
+        PaymentModel.payment_intent_id,
         PaymentModel.paid_at,
         PaymentModel.created_at,
         PaymentModel.updated_at,
@@ -190,6 +184,7 @@ class PaymentAdmin(ModelView, model=PaymentModel):
         PaymentModel.id,
         PaymentModel.order_id,
         PaymentModel.transaction_id,
+        PaymentModel.payment_intent_id,
     ]
     column_sortable_list = [
         PaymentModel.amount,
@@ -200,30 +195,14 @@ class PaymentAdmin(ModelView, model=PaymentModel):
         PaymentMethodFilter(),
     ]
 
-    column_details_exclude_list = [
-        PaymentModel.stripe_checkout_request,
-        PaymentModel.stripe_checkout_url,
+    column_details_list = column_list + [
+        PaymentModel.stripe_checkout_expires_at,
+        PaymentModel.stripe_reconciliation_next_at,
+        PaymentModel.stripe_reconciliation_attempts,
     ]
 
     page_size = 25
     page_size_options = [25, 50, 100, 200]
-
-    # form
-    form_columns = [
-        PaymentModel.amount,
-        PaymentModel.method,
-        PaymentModel.status,
-        PaymentModel.transaction_id,
-        PaymentModel.order,
-    ]
-
-    form_ajax_refs = {
-        "order": {
-            "fields": ("id",),
-            "order_by": "id",
-            "limit": 5,
-        },
-    }
 
 
 class AddressAdmin(ModelView, model=AddressModel):

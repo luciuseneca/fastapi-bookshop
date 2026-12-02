@@ -7,6 +7,7 @@ from typing import Self
 STRIPE_CHECKOUT_EVENT_TYPES = frozenset({
     "checkout.session.completed",
     "checkout.session.async_payment_succeeded",
+    "checkout.session.async_payment_failed",
     "checkout.session.expired",
 })
 
@@ -41,6 +42,7 @@ class CheckoutReconciliationCandidate:
     created_at: datetime
     checkout_expires_at: int | None
     attempt_id: str | None = None
+    reconciliation_attempts: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,7 @@ class StripeCheckout:
     attempt_id: str | None = None
     mode: str = "payment"
     url: str | None = None
+    expires_at: datetime | None = None
 
     @classmethod
     def from_payload(cls, data: Mapping[str, object], *, paid_at: datetime | None = None) -> Self | None:
@@ -105,6 +108,9 @@ class StripeCheckout:
         status = data.get("status")
         payment_status = data.get("payment_status")
         url = data.get("url")
+        expires_at = _stripe_timestamp(data.get("expires_at"))
+        if data.get("expires_at") is not None and expires_at is None:
+            return None, "invalid_checkout_expiration"
         return cls(
             session_id=session_id,
             order_id=order_id,
@@ -117,6 +123,7 @@ class StripeCheckout:
             paid_at=paid_at,
             attempt_id=attempt_id,
             url=url if isinstance(url, str) else None,
+            expires_at=expires_at,
         ), None
 
     @property
@@ -138,6 +145,7 @@ class StripeCheckoutWebhook:
     session_id: str | None
     checkout: StripeCheckout | None = None
     rejection_reason: str | None = None
+    event_at: datetime | None = None
 
     @classmethod
     def from_payload(cls, event: Mapping[str, object]) -> Self | None:
@@ -148,21 +156,23 @@ class StripeCheckoutWebhook:
         if event_id is None:
             raise ValueError("invalid Stripe event ID")
 
+        event_time = _stripe_timestamp(event.get("created"))
         data = event.get("data")
         session = data.get("object") if isinstance(data, Mapping) else None
         if not isinstance(session, Mapping):
-            return cls(event_id, event_type, None, rejection_reason="invalid_checkout_session")
+            return cls(event_id, event_type, None, rejection_reason="invalid_checkout_session", event_at=event_time)
         session_id = _stripe_identifier(session.get("id"))
 
-        event_time = _stripe_timestamp(event.get("created"))
         if event_time is None:
             return cls(event_id, event_type, session_id, rejection_reason="invalid_event_time")
         checkout, reason = StripeCheckout._parse(session, paid_at=event_time)
         if checkout is None:
-            return cls(event_id, event_type, session_id, rejection_reason=reason)
+            return cls(event_id, event_type, session_id, rejection_reason=reason, event_at=event_time)
         if not cls._matches_event_type(event_type, checkout):
-            return cls(event_id, event_type, session_id, rejection_reason="session_state_mismatch")
-        return cls(event_id, event_type, session_id, checkout)
+            return cls(
+                event_id, event_type, session_id, rejection_reason="session_state_mismatch", event_at=event_time,
+            )
+        return cls(event_id, event_type, session_id, checkout, event_at=event_time)
 
     @staticmethod
     def _matches_event_type(event_type: str, checkout: StripeCheckout) -> bool:
@@ -170,4 +180,6 @@ class StripeCheckoutWebhook:
             return checkout.expired
         if event_type == "checkout.session.async_payment_succeeded":
             return checkout.succeeded
+        if event_type == "checkout.session.async_payment_failed":
+            return checkout.status == "complete" and checkout.payment_status == "unpaid"
         return checkout.status == "complete" and (checkout.succeeded or checkout.payment_status == "unpaid")

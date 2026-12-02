@@ -10,8 +10,8 @@ import pytest
 import pytest_asyncio
 import stripe
 from dishka import Provider, Scope, from_context, make_async_container
-from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import container as app_container
 from app.core.db.postgres import DatabaseHelper
@@ -116,13 +116,15 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
     db_session.add_all([cart, order, other_order])
     await db_session.flush()
     order.payment.transaction_id = f"cs_purchase_{order.payment.id}"
+    await db_session.commit()
     paid_at = datetime(2026, 12, 1, 23, 55, tzinfo=timezone.utc)
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
 
     await reconcile.apply(paid_checkout(order.id, other_order.payment.id, 4000, paid_at=paid_at))
     assert order.status == OrderStatusENUM.PENDING
     assert other_order.payment.status == PaymentStatusENUM.PENDING
-    assert not (await db_session.scalars(select(CustomerEventModel))).all()
+    async with db_session.begin():
+        assert not (await db_session.scalars(select(CustomerEventModel))).all()
 
     await reconcile.apply(paid_checkout(order.id, order.payment.id, 4000, paid_at=paid_at))
     await reconcile.apply(paid_checkout(order.id, order.payment.id, 4000, paid_at=paid_at + timedelta(days=1)))
@@ -157,7 +159,7 @@ async def test_payment_rolls_back_events_when_cart_write_fails(db_session, shop)
     await db_session.flush()
     order_id, payment_id = order.id, order.payment.id
     order.payment.transaction_id = f"cs_purchase_{payment_id}"
-    await db_session.flush()
+    await db_session.commit()
     cart_repository = Mock(
         spec=CartSQLAlchemyRepository,
         remove_items_by_customer_and_books=AsyncMock(side_effect=RuntimeError("cart write failed")),
@@ -183,7 +185,7 @@ async def test_payment_reconciliation_checks_matching_session_currency_and_amoun
     order.payment.transaction_id = "cs_purchase_expected"
     order.payment.currency = "USD"
     db_session.add(order)
-    await db_session.flush()
+    await db_session.commit()
 
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
     checkout = paid_checkout(order.id, order.payment.id, 1000)
@@ -206,6 +208,7 @@ async def test_complete_zero_amount_checkout_fulfils_without_payment_intent(db_s
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
     checkout = replace(paid_checkout(order.id, order.payment.id, 0), payment_status="no_payment_required")
     order.payment.transaction_id = checkout.session_id
+    await db_session.commit()
     assert await reconcile.apply(replace(checkout, status="open")) == ReconciliationOutcome.UNCHANGED
     assert await reconcile.apply(checkout) == ReconciliationOutcome.PAID
     assert order.payment.payment_intent_id is None
@@ -227,6 +230,7 @@ async def test_late_payment_rereserves_all_books_or_marks_refund_required(db_ses
 
     checkout = paid_checkout(order.id, order.payment.id, 3000)
     order.payment.transaction_id = checkout.session_id
+    await db_session.commit()
     checkout = replace(checkout, payment_intent_id="pi_purchase_late")
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
     outcome = await reconcile.apply(checkout)
@@ -255,13 +259,17 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
     user_id, (book, *_) = shop
     book.quantity = 5
     old = datetime.now(timezone.utc) - timedelta(hours=2)
-    cases = ("paid", "expired", "open", "unreachable", "lost_session", "recovered_open", "unknown")
+    cases = ("paid", "expired", "open", "unreachable", "lost_session", "recovered_open", "unknown", "future")
     orders = {name: new_order(user_id, [(book, 1)]) for name in cases}
     for name, order in orders.items():
         order.created_at = old
         order.payment.currency = "USD"
         if name not in {"lost_session", "recovered_open", "unknown"}:
             order.payment.transaction_id = f"cs_worker_{name}"
+    now = datetime.now(timezone.utc)
+    orders["expired"].created_at = now - timedelta(minutes=15)
+    orders["expired"].payment.stripe_checkout_expires_at = now - timedelta(minutes=1)
+    orders["future"].payment.stripe_checkout_expires_at = now + timedelta(hours=1)
     db_session.add_all(orders.values())
     await db_session.flush()
     lost = orders["lost_session"]
@@ -298,7 +306,11 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
             return "cs_worker_recovered_open"
         return None
 
-    gateway = Mock(spec=StripeCheckoutGateway, retrieve=retrieve, find_session_id=find_session_id)
+    gateway = Mock(
+        spec=StripeCheckoutGateway,
+        retrieve=AsyncMock(side_effect=retrieve),
+        find_session_id=AsyncMock(side_effect=find_session_id),
+    )
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
 
     @asynccontextmanager
@@ -319,6 +331,9 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
         )
 
     monkeypatch.setattr(app_container, "create_dishka_container", create_container)
+    # This fixture deliberately shares its savepoint session across the worker's scopes.
+    monkeypatch.setattr(cancel_expired, "RECONCILIATION_BATCH_SIZE", 1)
+    await db_session.commit()
     for _ in range(2):
         await cancel_expired.cancel_expired_pending_orders()
 
@@ -330,8 +345,85 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
     assert opened.payment.transaction_id == "cs_worker_recovered_open"
     assert opened.payment.stripe_checkout_url == "https://checkout.stripe.test/found"
     assert orders["open"].status == orders["unreachable"].status == orders["unknown"].status == OrderStatusENUM.PENDING
+    assert orders["future"].status == OrderStatusENUM.PENDING
     assert book.quantity == 7
     refresh.after_events_saved.assert_awaited_once_with(user_id)
+    assert gateway.retrieve.await_count == 6
+    assert gateway.find_session_id.await_count == 3
+
+    row = (
+        await db_session.execute(
+            select(
+                PaymentModel.stripe_reconciliation_attempts,
+                PaymentModel.stripe_reconciliation_next_at,
+                PaymentModel.stripe_reconciliation_token,
+            ).where(PaymentModel.id == orders["unreachable"].payment.id),
+        )
+    ).one()
+    assert row.stripe_reconciliation_attempts == 1
+    assert row.stripe_reconciliation_next_at > now
+    assert row.stripe_reconciliation_token is None
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_claim_uses_leases_and_skips_locked_orders(engine, setup_db):
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    suffix = uuid4().hex
+    old = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    async with sessions.begin() as writer:
+        reader = UserModel(email=f"claim-{suffix}@example.org", username=f"claim-{suffix}")
+        writer.add(reader)
+        await writer.flush()
+        orders = (new_order(reader.id, []), new_order(reader.id, []))
+        for order in orders:
+            order.created_at = order.payment.created_at = old
+        writer.add_all(orders)
+        await writer.flush()
+        first_id, second_id = (order.payment.id for order in orders)
+
+    lease = timedelta(minutes=3)
+    first_token, second_token = uuid4(), uuid4()
+    async with sessions.begin() as first:
+        one = await OrderSQLAlchemyRepository(first).claim_checkout_reconciliation_batch(
+            token=first_token, lease=lease, limit=1,
+        )
+        assert [candidate.payment_id for candidate in one] == [first_id]
+        # A second worker can claim the next order even before the first transaction commits.
+        async with asyncio.timeout(3), sessions.begin() as second:
+            two = await OrderSQLAlchemyRepository(second).claim_checkout_reconciliation_batch(
+                token=second_token, lease=lease, limit=1,
+            )
+            assert [candidate.payment_id for candidate in two] == [second_id]
+
+    async with sessions.begin() as fresh:
+        repository = OrderSQLAlchemyRepository(fresh)
+        assert await repository.oldest_unreconciled_checkout_age() > timedelta(days=365).total_seconds()
+        assert await repository.checkout_reconciliation_claim_active(first_id, first_token)
+        more = await repository.claim_checkout_reconciliation_batch(token=uuid4(), lease=lease, limit=10)
+        assert not {candidate.payment_id for candidate in more} & {first_id, second_id}
+        # Simulate the first worker dying after committing its claim.
+        await fresh.execute(
+            update(PaymentModel)
+            .where(PaymentModel.id == first_id)
+            .values(stripe_reconciliation_lease_until=old),
+        )
+        assert not await repository.checkout_reconciliation_claim_active(first_id, first_token)
+
+    replacement = uuid4()
+    async with sessions.begin() as fresh:
+        repository = OrderSQLAlchemyRepository(fresh)
+        recovered = await repository.claim_checkout_reconciliation_batch(token=replacement, lease=lease, limit=1)
+        assert [candidate.payment_id for candidate in recovered] == [first_id]
+        for token, expected in ((first_token, False), (replacement, True)):
+            assert await repository.finish_checkout_reconciliation(
+                payment_id=first_id, token=token, attempts=1, retry_after=lease,
+            ) == expected
+
+    async with sessions.begin() as fresh:
+        deferred = await OrderSQLAlchemyRepository(fresh).claim_checkout_reconciliation_batch(
+            token=uuid4(), lease=lease, limit=10,
+        )
+        assert first_id not in {candidate.payment_id for candidate in deferred}
 
 
 @pytest.mark.asyncio
@@ -355,7 +447,6 @@ async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup
             reconcile, refresh = reconcile_usecase(
                 session, cart_repository=CartSQLAlchemyRepository(session)
             )
-            await session.connection()
             await start.wait()
             checkout = paid_checkout(order_id, payment_id, 2000)
             event_id = f"evt_parallel_{order_id}_{0 if same_event else delivery}"

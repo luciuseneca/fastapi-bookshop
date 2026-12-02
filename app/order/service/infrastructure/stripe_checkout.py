@@ -2,17 +2,18 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from time import monotonic
 
 import httpx
 import stripe
 
 from app.order.dto.order.stripe_checkout import StripeCheckout
+from app.order.observability import log_order_event, log_order_metric
 
 logger = logging.getLogger(__name__)
 
 STRIPE_WAIT_SECONDS = 6.0
 STRIPE_CONCURRENCY = 8
-MIN_CHECKOUT_TTL_MINUTES = 35
 
 
 class StripeCheckoutRejected(Exception):
@@ -47,31 +48,53 @@ class StripeCheckoutGateway:
         await self._transport.close_async()
 
     @asynccontextmanager
-    async def _network_budget(self):
-        async with asyncio.timeout(STRIPE_WAIT_SECONDS), self._slots:
-            yield
+    async def _network_budget(self, operation: str):
+        started = monotonic()
+        outcome = "interrupted"
+        try:
+            async with asyncio.timeout(STRIPE_WAIT_SECONDS), self._slots:
+                yield
+            outcome = "ok"
+        except TimeoutError:
+            outcome = "timeout"
+            raise
+        except stripe.StripeError as exc:
+            outcome = "rejected" if operation == "create" and _is_definite_rejection(exc) else "stripe_error"
+            raise
+        finally:
+            log_order_metric(
+                logger, "stripe_request_duration_seconds", monotonic() - started,
+                operation=operation, outcome=outcome,
+            )
 
     async def create(self, payment_id: int, request: dict) -> StripeCheckout | None:
         attempt = request["metadata"].get("checkout_attempt_id", payment_id)
         try:
-            async with self._network_budget():
+            async with self._network_budget("create"):
                 session = await self._sessions.create_async(
                     request,
                     options={"idempotency_key": f"bookshop_checkout_{attempt}"},
                 )
         except (stripe.StripeError, TimeoutError) as exc:
-            logger.warning("Stripe checkout creation for payment %d (%s)", payment_id, type(exc).__name__)
-            if isinstance(exc, stripe.StripeError) and _is_definite_rejection(exc):
+            rejected = isinstance(exc, stripe.StripeError) and _is_definite_rejection(exc)
+            log_order_event(
+                logger, "stripe_checkout_request", outcome="rejected" if rejected else "uncertain",
+                payment_id=payment_id, reason=type(exc).__name__, level=logging.WARNING,
+            )
+            if rejected:
                 raise StripeCheckoutRejected from None
             return None
 
         checkout = StripeCheckout.from_payload(session.to_dict())
         if checkout is None:
-            logger.warning("Invalid Stripe checkout response for payment %d", payment_id)
+            log_order_event(
+                logger, "stripe_checkout_request", outcome="uncertain", payment_id=payment_id,
+                reason="invalid_stripe_response", level=logging.WARNING,
+            )
         return checkout
 
     async def retrieve(self, session_id: str) -> StripeCheckout | None:
-        async with self._network_budget():
+        async with self._network_budget("retrieve"):
             session = await self._sessions.retrieve_async(
                 session_id,
                 {"expand": ["payment_intent.latest_charge"]},
@@ -93,7 +116,7 @@ class StripeCheckoutGateway:
             "gte": int((created_at - timedelta(minutes=1)).timestamp()),
             "lte": checkout_expires_at or int((created_at + timedelta(hours=1)).timestamp()),
         }
-        async with self._network_budget():
+        async with self._network_budget("list"):
             sessions = await self._sessions.list_async({"created": created, "limit": 100})
             matching_id = None
             async for session in sessions.auto_paging_iter():

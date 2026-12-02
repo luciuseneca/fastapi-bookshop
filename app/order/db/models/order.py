@@ -2,7 +2,9 @@ from datetime import datetime
 from decimal import Decimal
 from enum import Enum as PyEnum
 from typing import Optional
+from uuid import UUID
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -11,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -114,6 +117,11 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
     stripe_checkout_attempt_id: Mapped[str | None] = mapped_column(String(36), unique=True)
     stripe_checkout_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stripe_checkout_rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stripe_checkout_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stripe_reconciliation_next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stripe_reconciliation_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stripe_reconciliation_token: Mapped[UUID | None] = mapped_column(Uuid)
+    stripe_reconciliation_attempts: Mapped[int] = mapped_column(Integer, server_default="0")
 
     paid_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -141,6 +149,22 @@ class StripeWebhookEventModel(Base):
     session_id: Mapped[str | None] = mapped_column(String(255))
     outcome: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class StripePaymentReviewModel(Base):
+    __tablename__ = "stripe_payment_reviews"
+
+    event_id: Mapped[str] = mapped_column(ForeignKey("stripe_webhook_events.event_id"), primary_key=True)
+    payment_intent_id: Mapped[str | None] = mapped_column(String(255))
+    charge_id: Mapped[str | None] = mapped_column(String(255))
+    object_id: Mapped[str] = mapped_column(String(255))
+    event_type: Mapped[str] = mapped_column(String(100))
+    provider_status: Mapped[str] = mapped_column(String(80))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 
 class AddressModel(Base, IDMixin, TimestampMixin):

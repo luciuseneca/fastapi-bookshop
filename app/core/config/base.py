@@ -147,6 +147,11 @@ class StripeSettings(BaseModel):
     success_url: str = "http://127.0.0.1:8000/api/orders/success?order_id={order_id}"
     cancel_url: str = "http://127.0.0.1:8000/api/orders/cancel?order_id={order_id}"
 
+    @property
+    def checkout_request_ttl_minutes(self) -> int:
+        # Stripe measures its 30-minute to 24-hour window at session creation.
+        return min(max(self.checkout_ttl_minutes, 35), 1439)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(

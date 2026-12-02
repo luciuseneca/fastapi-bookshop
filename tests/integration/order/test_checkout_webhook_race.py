@@ -38,7 +38,8 @@ async def test_webhook_confirms_checkout_before_create_response_is_saved(engine,
 
     async def create_checkout(payment_id: int, request: dict) -> StripeCheckout:
         async with AsyncSession(engine, expire_on_commit=False) as webhook_session:
-            payment = await webhook_session.get(PaymentModel, payment_id)
+            async with webhook_session.begin():
+                payment = await webhook_session.get(PaymentModel, payment_id)
             assert payment.transaction_id is None
             assert payment.stripe_checkout_attempt_id == request["metadata"]["checkout_attempt_id"]
             assert payment.stripe_checkout_request == request

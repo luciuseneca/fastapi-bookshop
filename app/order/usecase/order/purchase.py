@@ -1,12 +1,16 @@
-import time
+import logging
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from decimal import Decimal
+from time import monotonic
 from uuid import uuid4
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config.base import get_settings
 from app.order.api.requests.order.create import OrderCreateREQT
+from app.order.db.errors import classify_db_error
 from app.order.db.models.order import (
     OrderItemModel,
     OrderModel,
@@ -24,7 +28,7 @@ from app.order.exceptions.order import (
     OrderItemsLimitExceededERR,
     OrderQuantityInvalidERR,
 )
-from app.order.service.infrastructure.stripe_checkout import MIN_CHECKOUT_TTL_MINUTES
+from app.order.observability import log_order_metric
 from app.order.usecase.order.create_checkout import CreateOrderCheckout, checkout_result
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
@@ -34,17 +38,7 @@ from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.exception.customer.exists import CustomerNotFoundERR
 
 settings = get_settings()
-
-# SQLSTATE 55P03 — lock_not_available:
-# строки уже заблокированы другой транзакцией (FOR UPDATE NOWAIT)
-_LOCK_NOT_AVAILABLE = "55P03"
-
-
-def _is_lock_not_available(exc: DBAPIError) -> bool:
-    orig = exc.orig
-    code = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
-    return code == _LOCK_NOT_AVAILABLE or _LOCK_NOT_AVAILABLE in str(orig)
-
+logger = logging.getLogger(__name__)
 
 class BuyBooks:
     def __init__(
@@ -71,7 +65,7 @@ class BuyBooks:
         load_order_data: Callable[[], Awaitable[OrderCreateREQT]] | None = None,
     ) -> CheckoutResultDTO:
         fingerprint = checkout_request_fingerprint(order_data, payment_method)
-        async with self._transaction:
+        async with self._transaction.root():
             await self.order_repository.lock_checkout_intent(user_id, idempotency_key)
             order = await self.order_repository.get_by_checkout_intent(
                 user_id, idempotency_key,
@@ -113,14 +107,23 @@ class BuyBooks:
             self.user_repository.get_by_id(id=user_id),
             CustomerNotFoundERR(),
         )
+        started = monotonic()
         try:
             books = await self.book_repository.get_list_by_ids_for_update(
                 [item.book_id for item in items],
             )
         except DBAPIError as exc:
-            if _is_lock_not_available(exc):
+            _, sqlstate = classify_db_error(exc)
+            if sqlstate in {"55P03", "40P01"}:
+                log_order_metric(
+                    logger, "checkout_stock_lock_conflicts_total", 1,
+                    source="purchase", sqlstate=sqlstate,
+                )
+            if sqlstate == "55P03":
                 raise BooksBusyERR() from exc
             raise
+        finally:
+            log_order_metric(logger, "checkout_stock_lock_duration_seconds", monotonic() - started, source="purchase")
 
         books_map = {book.id: book for book in books}
         currency = get_catalog_currency()
@@ -172,14 +175,14 @@ class BuyBooks:
         await session.flush()
 
         stripe_settings = settings.stripe
-        # Leave time for the worker to retry within Stripe's minimum 30-minute lifetime.
-        session_minutes = max(MIN_CHECKOUT_TTL_MINUTES, stripe_settings.checkout_ttl_minutes)
+        reserved_at = await session.scalar(select(func.clock_timestamp()))
+        expires_at = reserved_at + timedelta(minutes=stripe_settings.checkout_request_ttl_minutes)
         order.payment.stripe_checkout_request = {
             "mode": "payment",
             "payment_method_types": ["card"],
             "adaptive_pricing": {"enabled": False},
             "customer_email": user.email,
-            "expires_at": int(time.time()) + session_minutes * 60,
+            "expires_at": int(expires_at.timestamp()),
             "line_items": line_items,
             "success_url": stripe_settings.success_url.format(order_id=order.id),
             "cancel_url": stripe_settings.cancel_url.format(order_id=order.id),

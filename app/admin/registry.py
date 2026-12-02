@@ -14,6 +14,7 @@ from app.admin.order.views.order import (
     OrderItemAdmin,
     PaymentAdmin,
 )
+from app.admin.order.views.payment_review import StripePaymentReviewAdmin
 from app.admin.order.views.wishlist import WishlistAdmin
 from app.admin.support.views import ChatAdmin, ChatMessageAdmin
 
@@ -37,6 +38,7 @@ ADMIN_VIEWS = [
     OrderAdmin,
     OrderItemAdmin,
     PaymentAdmin,
+    StripePaymentReviewAdmin,
     AddressAdmin,
     WishlistAdmin,
 

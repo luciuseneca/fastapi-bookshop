@@ -59,7 +59,7 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
         currency="USD", stripe_checkout_attempt_id=str(uuid4()),
     )
     db_session.add(payment)
-    await db_session.flush()
+    await db_session.commit()
 
     refresh = AsyncMock(spec=CustomerRecoProfileRefresh)
     cart_repository = CartSQLAlchemyRepository(db_session)
@@ -139,15 +139,19 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
                 invalid_body, valid_headers = signed_event(event_id, "paid", **fields)
                 response = await client.post("/orders/webhook", content=invalid_body, headers=valid_headers)
                 assert response.status_code == 200
-                assert (await db_session.get(StripeWebhookEventModel, event_id)).outcome == reason
+                async with db_session.begin():
+                    assert (await db_session.get(StripeWebhookEventModel, event_id)).outcome == reason
                 assert order.status == OrderStatusENUM.PENDING
 
             body, headers = signed_event("evt_paid", "paid")
+            response = await client.post("/orders/webhook", content=body)
+            assert response.status_code == 400
             invalid_headers = {"stripe-signature": f"t={int(time.time())},v1=invalid"}
             response = await client.post("/orders/webhook", content=body, headers=invalid_headers)
             assert response.status_code == 400
             assert order.status == OrderStatusENUM.PENDING
-            assert await db_session.get(StripeWebhookEventModel, "evt_paid") is None
+            async with db_session.begin():
+                assert await db_session.get(StripeWebhookEventModel, "evt_paid") is None
 
             with monkeypatch.context() as faults:
                 faults.setattr(cart_repository, "remove_items_by_customer_and_books", AsyncMock(
@@ -155,10 +159,11 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
                 ))
                 response = await client.post("/orders/webhook", content=body, headers=headers)
                 assert response.status_code == 500
-            assert await db_session.scalar(select(StripeWebhookEventModel.event_id).where(
-                StripeWebhookEventModel.event_id == "evt_paid",
-            )) is None
-            await db_session.refresh(order)
+            async with db_session.begin():
+                assert await db_session.scalar(select(StripeWebhookEventModel.event_id).where(
+                    StripeWebhookEventModel.event_id == "evt_paid",
+                )) is None
+                await db_session.refresh(order)
             assert order.status == OrderStatusENUM.PENDING
 
             for _ in range(2):
@@ -171,8 +176,9 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
             )
             response = await client.post("/orders/webhook", content=body, headers=headers)
             assert response.status_code == 200
-            assert (await db_session.get(StripeWebhookEventModel, "evt_other_session")).outcome == "session_mismatch"
-            assert (await db_session.get(StripeWebhookEventModel, "evt_paid")).outcome == "paid"
+            async with db_session.begin():
+                assert (await db_session.get(StripeWebhookEventModel, "evt_other_session")).outcome == "session_mismatch"
+                assert (await db_session.get(StripeWebhookEventModel, "evt_paid")).outcome == "paid"
 
         events = await db_session.scalars(select(CustomerEventModel).where(
             CustomerEventModel.user_id == user_id,

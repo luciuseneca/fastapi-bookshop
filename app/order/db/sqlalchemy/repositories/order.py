@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Optional
+from uuid import UUID
 
-from sqlalchemy import BigInteger, and_, false, func, literal, or_, select
+from sqlalchemy import BigInteger, and_, case, false, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -13,9 +14,11 @@ from app.order.db.models.order import (
     OrderStatusENUM,
     PaymentModel,
     PaymentStatusENUM,
+    StripePaymentReviewModel,
     StripeWebhookEventModel,
 )
 from app.order.dto.order.stripe_checkout import CheckoutReconciliationCandidate
+from app.order.dto.order.stripe_post_payment import StripePaymentReview
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
 
 
@@ -79,6 +82,29 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def record_stripe_payment_review(
+        self, event_id: str, event_type: str, review: StripePaymentReview,
+    ) -> tuple[int | None, int | None]:
+        self.session.add(StripePaymentReviewModel(
+            event_id=event_id,
+            event_type=event_type,
+            object_id=review.object_id,
+            payment_intent_id=review.payment_intent_id,
+            charge_id=review.charge_id,
+            provider_status=review.status,
+            amount_minor=review.amount_minor,
+            currency=review.currency,
+            event_at=review.event_at,
+        ))
+        if review.payment_intent_id is not None:
+            stmt = select(PaymentModel.order_id, PaymentModel.id).where(
+                PaymentModel.payment_intent_id == review.payment_intent_id,
+            )
+            match = (await self.session.execute(stmt)).one_or_none()
+            if match is not None:
+                return match.order_id, match.id
+        return None, None
+
     async def get_stripe_binding_conflict(
         self, payment_id: int, session_id: str, payment_intent_id: str | None,
     ) -> str | None:
@@ -119,14 +145,52 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         )
         return list((await self.session.scalars(stmt)).all())
 
-    async def get_checkout_reconciliation_candidates(
-        self,
-        cutoff: datetime,
-        after_id: int,
-        limit: int = 100,
-        *,
-        unresolved_cutoff: datetime | None = None,
+    def _checkout_reconciliation_due(self, now):
+        # Older linked sessions have no saved deadline. Poll Stripe after a fixed
+        # grace period so changing the Checkout TTL doesn't reinterpret them.
+        return and_(
+            self.model.status == OrderStatusENUM.PENDING,
+            PaymentModel.status == PaymentStatusENUM.PENDING,
+            PaymentModel.stripe_checkout_rejected_at.is_(None),
+            or_(
+                and_(
+                    PaymentModel.transaction_id.is_(None),
+                    self.model.created_at <= now - timedelta(minutes=2),
+                ),
+                and_(
+                    PaymentModel.transaction_id.is_not(None),
+                    func.coalesce(
+                        PaymentModel.stripe_checkout_expires_at,
+                        self.model.created_at + timedelta(minutes=45),
+                    ) <= now,
+                ),
+            ),
+        )
+
+    async def oldest_unreconciled_checkout_age(self) -> float:
+        now = func.now()
+        stmt = (
+            select(func.extract("epoch", now - func.min(PaymentModel.created_at)))
+            .select_from(self.model)
+            .join(PaymentModel, PaymentModel.order_id == self.model.id)
+            .where(self._checkout_reconciliation_due(now))
+        )
+        return max(0.0, float(await self.session.scalar(stmt) or 0))
+
+    async def claim_checkout_reconciliation_batch(
+        self, *, token: UUID, lease: timedelta, limit: int,
     ) -> list[CheckoutReconciliationCandidate]:
+        now = func.now()
+        available = and_(
+            or_(
+                PaymentModel.stripe_reconciliation_next_at.is_(None),
+                PaymentModel.stripe_reconciliation_next_at <= now,
+            ),
+            or_(
+                PaymentModel.stripe_reconciliation_lease_until.is_(None),
+                PaymentModel.stripe_reconciliation_lease_until <= now,
+            ),
+        )
         stmt = (
             select(
                 self.model.id,
@@ -135,22 +199,69 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
                 self.model.created_at,
                 PaymentModel.stripe_checkout_request["expires_at"].as_integer(),
                 PaymentModel.stripe_checkout_attempt_id,
+                PaymentModel.stripe_reconciliation_attempts,
             )
             .join(PaymentModel, PaymentModel.order_id == self.model.id)
-            .where(
-                self.model.status == OrderStatusENUM.PENDING,
-                or_(
-                    self.model.created_at < cutoff,
-                    and_(PaymentModel.transaction_id.is_(None), self.model.created_at < (unresolved_cutoff or cutoff)),
-                ),
-                self.model.id > after_id,
-                PaymentModel.stripe_checkout_rejected_at.is_(None),
-            )
-            .order_by(self.model.id)
+            .where(self._checkout_reconciliation_due(now), available)
+            .order_by(self.model.created_at, self.model.id)
             .limit(limit)
+            # Use the same lock order as Checkout creation and webhook handling.
+            .with_for_update(of=self.model, skip_locked=True)
         )
         result = await self.session.execute(stmt)
-        return [CheckoutReconciliationCandidate(*row) for row in result]
+        candidates = [CheckoutReconciliationCandidate(*row) for row in result]
+        if not candidates:
+            return []
+        # A concurrent claim or finish can change a payment after SELECT's
+        # snapshot was taken. Recheck availability in the UPDATE and honor RETURNING.
+        claimed = await self.session.scalars(
+            update(PaymentModel)
+            .where(PaymentModel.id.in_([candidate.payment_id for candidate in candidates]), available)
+            .values(
+                stripe_reconciliation_token=token,
+                stripe_reconciliation_lease_until=func.clock_timestamp() + lease,
+            )
+            .returning(PaymentModel.id)
+            .execution_options(synchronize_session=False)
+        )
+        claimed_ids = set(claimed)
+        return [candidate for candidate in candidates if candidate.payment_id in claimed_ids]
+
+    @staticmethod
+    def _active_checkout_reconciliation_claim(payment_id: int, token: UUID):
+        return and_(
+            PaymentModel.id == payment_id,
+            PaymentModel.stripe_reconciliation_token == token,
+            PaymentModel.stripe_reconciliation_lease_until > func.clock_timestamp(),
+        )
+
+    async def checkout_reconciliation_claim_active(self, payment_id: int, token: UUID) -> bool:
+        stmt = select(PaymentModel.id).where(self._active_checkout_reconciliation_claim(payment_id, token))
+        return await self.session.scalar(stmt) is not None
+
+    async def finish_checkout_reconciliation(
+        self, *, payment_id: int, token: UUID, attempts: int, retry_after: timedelta | None,
+    ) -> bool:
+        pending = (
+            select(self.model.id)
+            .where(self.model.id == PaymentModel.order_id, self.model.status == OrderStatusENUM.PENDING)
+            .exists()
+        )
+        stmt = (
+            update(PaymentModel)
+            .where(self._active_checkout_reconciliation_claim(payment_id, token))
+            .values(
+                stripe_reconciliation_token=None,
+                stripe_reconciliation_lease_until=None,
+                stripe_reconciliation_attempts=case((pending, attempts), else_=0),
+                stripe_reconciliation_next_at=(
+                    case((pending, func.clock_timestamp() + retry_after)) if retry_after is not None else None
+                ),
+            )
+            .returning(PaymentModel.stripe_reconciliation_next_at)
+            .execution_options(synchronize_session=False)
+        )
+        return await self.session.scalar(stmt) is not None
 
     async def get_by_id_for_customer(
         self,

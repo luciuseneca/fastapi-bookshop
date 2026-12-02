@@ -1,27 +1,30 @@
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
+
 
 class SQLAlchemyTransaction:
+    """Own a new transaction or use a savepoint in the caller's transaction."""
+
     def __init__(self, session: AsyncSession):
         self._session = session
-        self._txn_cm = None
+        self._transactions: list[AsyncSessionTransaction] = []
+
+    def root(self) -> AsyncSessionTransaction:
+        """Start a transaction that must commit before the next stage begins."""
+        return self._session.begin()
 
     async def __aenter__(self):
         if self._session.in_transaction():
-            self._txn_cm = self._session.begin_nested()
+            transaction = self._session.begin_nested()
         else:
-            self._txn_cm = self._session.begin()
+            transaction = self.root()
 
-        await self._txn_cm.__aenter__()
+        await transaction.__aenter__()
+        self._transactions.append(transaction)
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if exc_type is None:
-            await self._txn_cm.__aexit__(None, None, None)
-            
-            if not self._session.in_nested_transaction():
-                await self._session.commit()
-        else:
-            await self._txn_cm.__aexit__(exc_type, exc_val, exc_tb)
+        transaction = self._transactions.pop()
+        return await transaction.__aexit__(exc_type, exc_val, exc_tb)
 
     async def commit(self):
         await self._session.commit()

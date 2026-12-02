@@ -10,6 +10,7 @@ from fastapi import (
     Request,
     status,
 )
+from sqlalchemy.exc import DBAPIError
 
 from app.user.api.dependencies import auth_customer
 from app.user.api.requests.customer.auth import CustomerAuthorizedREQT
@@ -18,6 +19,7 @@ from app.order.api.requests.order.create import OrderCreateREQT
 from app.order.db.models.order import OrderStatusENUM, PaymentStatusENUM
 from app.order.dto.order.checkout import CheckoutResultDTO
 from app.order.dto.order.stripe_checkout import StripeCheckoutWebhook
+from app.order.dto.order.stripe_post_payment import StripePostPaymentWebhook
 from app.order.usecase.order.buy_cart import BuyCart
 from app.order.usecase.order.purchase import BuyBooks
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
@@ -101,6 +103,11 @@ async def stripe_webhook_router(
 ):
     payload = await request.body()
     sig_header = request.headers.get("stripe-signature")
+    if not sig_header:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="missing signature",
+        )
 
     try:
         event = stripe.Webhook.construct_event(
@@ -108,20 +115,30 @@ async def stripe_webhook_router(
             sig_header=sig_header,
             secret=settings.stripe.webhook_secret,
         )
-        webhook = StripeCheckoutWebhook.from_payload(event.to_dict())
+        event_data = event.to_dict()
+        webhook = StripeCheckoutWebhook.from_payload(event_data)
+        post_payment = StripePostPaymentWebhook.from_payload(event_data) if webhook is None else None
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid payload",
         )
-    except stripe.error.SignatureVerificationError:
+    except stripe.SignatureVerificationError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid signature",
         )
 
-    if webhook is not None:
-        await reconciliation.process_webhook(webhook)
+    try:
+        if webhook is not None:
+            await reconciliation.process_webhook(webhook)
+        elif post_payment is not None:
+            await reconciliation.process_post_payment(post_payment)
+    except DBAPIError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="payment reconciliation temporarily unavailable",
+        ) from None
 
     return {"status": "ok"}
 
