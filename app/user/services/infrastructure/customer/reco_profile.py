@@ -294,8 +294,8 @@ class CustomerPersonalBooksRecoProfile:
 
         return replace(profile, vector=point.vector)
 
-    async def _get_profile(self, user_id: int) -> CustomerRecoProfileDTO:
-        cached_profile = await self.user_profile_cache.get_profile(user_id)
+    async def _get_profile(self, user_id: int, *, use_cache: bool = True) -> CustomerRecoProfileDTO:
+        cached_profile = await self.user_profile_cache.get_profile(user_id) if use_cache else None
         if cached_profile:
             for field in (
                 "category_scores", "author_scores", "positive_book_weights", "negative_rating_scores",
@@ -372,8 +372,8 @@ class CustomerPersonalBooksRecoProfile:
         await self.user_profile_cache.set_profile(user_id, asdict(profile))
         return profile
 
-    async def _update_profile(self, user_id: int) -> None:
-        profile = await self._get_profile(user_id)
+    async def _update_profile(self, user_id: int, *, use_cache: bool = True) -> None:
+        profile = await self._get_profile(user_id, use_cache=use_cache)
         weights_map = profile.positive_book_weights
         positive_book_ids = [
             book_id for book_id in profile.interacted_books if book_id in weights_map
@@ -508,6 +508,23 @@ class CustomerPersonalBooksRecoProfile:
             await self._schedule_publisher.update_customer_reco_profile(
                 user_id=user_id,
             )
+
+    async def rebuild_after_purchase(self, user_id: int) -> bool:
+        # The payment job itself owns retries and can rebuild without a Redis pending flag.
+        process = self.user_profile_update_process
+        if not await process.acquire_lock(user_id):
+            return False
+
+        try:
+            start_version = await process.get_version(user_id)
+            await self.user_profile_cache.invalidate(user_id)
+            await self._update_profile(user_id, use_cache=False)
+            # A scheduled build may have skipped this user while we held the lock.
+            await process.remove_pending(user_id)
+        finally:
+            await process.release_lock(user_id)
+
+        return await process.get_version(user_id) == start_version
 
     async def build(
         self,

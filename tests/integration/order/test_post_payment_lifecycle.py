@@ -3,7 +3,6 @@ import json
 import logging
 import secrets
 import time
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -31,13 +30,12 @@ from app.order.db.models.order import (
 )
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.user.db.postgres.models import UserModel
-from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 from tests.integration.order.test_purchase_webhook import WebhookTestProvider
 
 
@@ -87,8 +85,7 @@ async def webhook_client(db_session, monkeypatch):
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
         cart_repository=CartSQLAlchemyRepository(db_session),
-        event_repository=CustomerEventSQLAlchemyREPO(db_session),
-        profile_refresh=AsyncMock(spec=CustomerRecoProfileRefresh),
+        payment_jobs=PaymentJobSQLAlchemyRepository(db_session),
     )
     container = make_async_container(
         WebhookTestProvider(), context={ReconcileOrderCheckout: reconciliation},

@@ -1,9 +1,13 @@
-from sqlalchemy import delete, select
+from sqlalchemy import Text, cast, delete, literal_column, select, tuple_
 from sqlalchemy.orm import selectinload
 from app.order.db.models.cart import CartItemModel, CartModel
 from app.product.db.postgres.models.book import BookModel
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
 from sqlalchemy.ext.asyncio import AsyncSession
+
+# PostgreSQL xmin changes whenever a cart row is updated.
+_CART_ITEM_VERSION = cast(literal_column("cart_items.xmin"), Text)
+
 
 class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
     def __init__(self, session: AsyncSession):
@@ -39,21 +43,24 @@ class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
             delete(CartItemModel).where(CartItemModel.cart_id.in_(cart_ids))
         )
 
-    async def remove_items_by_customer_and_books(
-        self,
-        user_id: int,
-        book_ids: list[int],
-    ) -> None:
-        """Удаляет из корзины пользователя только указанные книги."""
-        if not book_ids:
+    async def snapshot_purchased_items(self, user_id: int, book_ids: list[int]) -> dict[str, str]:
+        result = await self.session.execute(
+            select(CartItemModel.id, _CART_ITEM_VERSION)
+            .join(self.model, self.model.id == CartItemModel.cart_id)
+            .where(self.model.user_id == user_id, CartItemModel.book_id.in_(book_ids))
+        )
+        return {str(item_id): version for item_id, version in result}
+
+    async def remove_unchanged_items(self, snapshot: dict[str, str]) -> None:
+        if not snapshot:
             return
 
-        cart_ids = select(CartModel.id).where(CartModel.user_id == user_id)
         await self.session.execute(
-            delete(CartItemModel).where(
-                CartItemModel.cart_id.in_(cart_ids),
-                CartItemModel.book_id.in_(book_ids),
-            )
+            delete(CartItemModel)
+            .where(tuple_(CartItemModel.id, _CART_ITEM_VERSION).in_(
+                [(int(item_id), version) for item_id, version in snapshot.items()],
+            ))
+            .execution_options(synchronize_session=False)
         )
 
 
@@ -69,10 +76,11 @@ class CartItemSQLAlchemyRepository(BaseSQLAlchemyREPO[CartItemModel]):
         cart_id: int,
         book_id: int,
     ) -> CartItemModel | None:
-        result = await self.session.execute(
-            select(self.model).where(
-                self.model.cart_id == cart_id,
-                self.model.book_id == book_id,
-            )
+        # Keep payment cleanup from removing the line between the read and edit.
+        stmt = (
+            select(self.model)
+            .where(self.model.cart_id == cart_id, self.model.book_id == book_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        return result.scalar_one_or_none()
+        return await self.session.scalar(stmt)

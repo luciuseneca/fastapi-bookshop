@@ -118,6 +118,8 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
     stripe_checkout_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stripe_checkout_rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stripe_checkout_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # None while the session's terminal state is unknown, False when complete.
+    stripe_checkout_expired: Mapped[bool | None]
     stripe_reconciliation_next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stripe_reconciliation_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stripe_reconciliation_token: Mapped[UUID | None] = mapped_column(Uuid)

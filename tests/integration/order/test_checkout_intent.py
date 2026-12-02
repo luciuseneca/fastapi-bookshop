@@ -30,6 +30,7 @@ from app.order.db.models.order import (
 )
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout
 from app.order.exceptions.order import CheckoutIntentConflictERR, OrderBookNotAvailableERR
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway, StripeCheckoutRejected
@@ -43,8 +44,6 @@ from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchem
 from app.user.api.dependencies import auth_customer
 from app.user.db.postgres.models import UserModel
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
-from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 
 
 async def add_shop(session):
@@ -449,8 +448,7 @@ async def test_expired_checkout_restores_stock_after_concurrent_commit(engine, c
             order_repository=OrderSQLAlchemyRepository(session),
             book_repository=BookSQLAlchemyREPO(session),
             cart_repository=CartSQLAlchemyRepository(session),
-            event_repository=CustomerEventSQLAlchemyREPO(session),
-            profile_refresh=AsyncMock(spec=CustomerRecoProfileRefresh),
+            payment_jobs=PaymentJobSQLAlchemyRepository(session),
         )
         assert await reconcile.apply(checkout) == ReconciliationOutcome.CANCELED
         assert await reconcile.apply(checkout) == ReconciliationOutcome.UNCHANGED

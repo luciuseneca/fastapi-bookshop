@@ -38,4 +38,5 @@ from app.product.service.infrastructure.taskiq.tasks.book.elastic_index import e
 from app.product.service.infrastructure.taskiq.tasks.book.update_popular_books import update_books_popularity
 from app.product.service.infrastructure.taskiq.tasks.book.sync_book import sync_book_task
 from app.order.service.infrastructure.taskiq.tasks.order.cancel_expired import cancel_expired_pending_orders
+from app.order.service.infrastructure.taskiq.tasks.order.process_payment_jobs import process_order_payment_jobs
 from app.support.infrastructure.taskiq.tasks.faq_index import faq_index_task

@@ -9,6 +9,7 @@ from app.order.db.errors import classify_db_error
 from app.order.db.models.order import OrderModel, OrderStatusENUM, PaymentStatusENUM
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout, StripeCheckoutWebhook
 from app.order.dto.order.stripe_post_payment import StripePostPaymentWebhook
 from app.order.observability import log_order_event, log_order_metric
@@ -16,9 +17,6 @@ from app.order.usecase.order.checkout_stock import cancel_checkout_reservation, 
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.pricing import to_minor_units
-from app.user.db.postgres.models import CUSTOMER_EVENT_WEIGHTS, CustomerEventENUM, CustomerEventModel
-from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 
 logger = logging.getLogger(__name__)
 
@@ -71,15 +69,13 @@ class ReconcileOrderCheckout:
         order_repository: OrderSQLAlchemyRepository,
         book_repository: BookSQLAlchemyREPO,
         cart_repository: CartSQLAlchemyRepository,
-        event_repository: CustomerEventSQLAlchemyREPO,
-        profile_refresh: CustomerRecoProfileRefresh,
+        payment_jobs: PaymentJobSQLAlchemyRepository,
     ):
         self._transaction = transaction
         self._order_repository = order_repository
         self._book_repository = book_repository
         self._cart_repository = cart_repository
-        self._event_repository = event_repository
-        self._profile_refresh = profile_refresh
+        self._payment_jobs = payment_jobs
 
     async def apply(
         self, checkout: StripeCheckout, *, allow_legacy_discovery: bool = False, claim_token: UUID | None = None,
@@ -146,7 +142,6 @@ class ReconcileOrderCheckout:
     ) -> ReconciliationOutcome:
         entry = None
         reason = None
-        user_id = None
         outcome = ReconciliationOutcome.UNCHANGED
         transition = webhook.event_type if webhook else "checkout_reconcile"
         event_id = webhook.event_id if webhook else None
@@ -163,7 +158,7 @@ class ReconcileOrderCheckout:
 
             if checkout is not None:
                 order = await self._order_repository.get_by_id_with_items(
-                    checkout.order_id, for_update=True, load_books=checkout.succeeded,
+                    checkout.order_id, for_update=True, load_books=False,
                 )
                 if order is None:
                     reason = "unknown_order"
@@ -183,7 +178,6 @@ class ReconcileOrderCheckout:
                             order.payment.id, checkout.session_id, checkout.payment_intent_id,
                         )
                     if reason is None:
-                        user_id = order.user_id
                         if checkout.expires_at is not None:
                             order.payment.stripe_checkout_expires_at = checkout.expires_at
                         failed = webhook is not None and webhook.event_type == "checkout.session.async_payment_failed"
@@ -208,9 +202,7 @@ class ReconcileOrderCheckout:
                 logger, "release_reservation", outcome="released", order_id=order_id,
                 payment_id=payment_id, event_id=event_id,
             )
-        if outcome == ReconciliationOutcome.PAID and user_id is not None:
-            await self._profile_refresh.after_events_saved(user_id)
-        elif outcome == ReconciliationOutcome.REFUND_REQUIRED:
+        if outcome == ReconciliationOutcome.REFUND_REQUIRED:
             log_order_event(
                 logger, "late_payment", outcome=outcome, order_id=order_id,
                 payment_id=payment_id, event_id=event_id, level=logging.WARNING,
@@ -263,21 +255,9 @@ class ReconcileOrderCheckout:
                 books[book_id].quantity -= quantity
 
         order.status = OrderStatusENUM.PAID
-        self._event_repository.add_many([
-            CustomerEventModel(
-                user_id=order.user_id,
-                book_id=item.book_id,
-                event_type=CustomerEventENUM.PURCHASE,
-                metada={"order_item_id": item.id},
-                category_id=item.book.category_id,
-                author_id=item.book.author_id,
-                weight=CUSTOMER_EVENT_WEIGHTS[CustomerEventENUM.PURCHASE],
-                created_at=payment.paid_at,
-            )
-            for item in order.items
-        ])
-        await self._cart_repository.remove_items_by_customer_and_books(
+        cart_snapshot = await self._cart_repository.snapshot_purchased_items(
             user_id=order.user_id,
             book_ids=[item.book_id for item in order.items],
         )
+        self._payment_jobs.enqueue(order.id, cart_snapshot)
         return ReconciliationOutcome.PAID

@@ -13,16 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.order.api.routers.order import order_router, settings
 from app.order.db.models.order import OrderStatusENUM, PaymentModel, PaymentStatusENUM
+from app.order.db.models.payment_job import PaymentJobKind, PaymentJobModel
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 from app.product.db.postgres.models import BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 from tests.integration.order.test_checkout_intent import buy_books, committed_shop, create_order_data
 
 
@@ -44,14 +44,12 @@ async def test_webhook_confirms_checkout_before_create_response_is_saved(engine,
             assert payment.stripe_checkout_attempt_id == request["metadata"]["checkout_attempt_id"]
             assert payment.stripe_checkout_request == request
 
-            profile_refresh = AsyncMock(spec=CustomerRecoProfileRefresh)
             reconciliation = ReconcileOrderCheckout(
                 transaction=SQLAlchemyTransaction(webhook_session),
                 order_repository=OrderSQLAlchemyRepository(webhook_session),
                 book_repository=BookSQLAlchemyREPO(webhook_session),
                 cart_repository=CartSQLAlchemyRepository(webhook_session),
-                event_repository=CustomerEventSQLAlchemyREPO(webhook_session),
-                profile_refresh=profile_refresh,
+                payment_jobs=PaymentJobSQLAlchemyRepository(webhook_session),
             )
             webhook_app = FastAPI()
             webhook_app.include_router(order_router)
@@ -86,7 +84,8 @@ async def test_webhook_confirms_checkout_before_create_response_is_saved(engine,
                         "stripe-signature": f"t={timestamp},v1={signature.hex()}",
                     })
                 assert response.status_code == 200
-                profile_refresh.after_events_saved.assert_awaited_once_with(customer_id)
+                job = await webhook_session.get(PaymentJobModel, (payment.order_id, PaymentJobKind.RECOMMENDATIONS))
+                assert job is not None
             finally:
                 await container.close()
 

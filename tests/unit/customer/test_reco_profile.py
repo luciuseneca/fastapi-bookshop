@@ -131,3 +131,46 @@ async def test_profile_rebuilds_legacy_qdrant_vector_on_demand():
     assert profile.vector is None
     service._schedule_publisher.update_customer_reco_profile.assert_awaited_once_with(42)
     service.user_profile_cache.set_vector.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_paid_order_rebuild_bypasses_cached_profile_and_pending_flag():
+    service = _service(
+        events=[_event(1, 3.0, CustomerEventENUM.PURCHASE)],
+        weights={1: 3.0},
+    )
+    service.user_profile_update_process = Mock(
+        acquire_lock=AsyncMock(side_effect=[False, True, True]),
+        release_lock=AsyncMock(),
+        remove_pending=AsyncMock(),
+        get_version=AsyncMock(side_effect=[1, 2, 2, 2]),
+        has_pending=AsyncMock(return_value=False),
+    )
+    service.user_profile_cache.invalidate = AsyncMock()
+
+    assert not await service.rebuild_after_purchase(42)  # Another worker owns the lock.
+    assert not await service.rebuild_after_purchase(42)  # A newer event arrived mid-rebuild.
+    assert await service.rebuild_after_purchase(42)
+
+    assert service.user_profile_update_process.release_lock.await_count == 2
+    assert service.user_profile_update_process.remove_pending.await_count == 2
+    assert service.user_reco_profile_qdrant_repo.save.await_count == 2
+    service.user_profile_update_process.has_pending.assert_not_awaited()
+    service.user_profile_cache.get_profile.assert_not_awaited()
+    service._schedule_publisher.update_customer_reco_profile.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_paid_order_rebuild_releases_lock_and_propagates_error():
+    service = _service(events=[], weights={})
+    service.user_profile_update_process = Mock(
+        acquire_lock=AsyncMock(return_value=True),
+        release_lock=AsyncMock(),
+        get_version=AsyncMock(return_value=1),
+    )
+    service.user_profile_cache.invalidate = AsyncMock(side_effect=RuntimeError("Redis unavailable"))
+
+    with pytest.raises(RuntimeError, match="Redis unavailable"):
+        await service.rebuild_after_purchase(42)
+
+    service.user_profile_update_process.release_lock.assert_awaited_once_with(42)

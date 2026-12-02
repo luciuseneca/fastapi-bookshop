@@ -25,11 +25,15 @@ from app.order.db.models.order import (
     PaymentStatusENUM,
     StripeWebhookEventModel,
 )
+from app.order.db.models.payment_job import PaymentJobKind, PaymentJobModel
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout, StripeCheckoutWebhook
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.order.service.infrastructure.taskiq.tasks.order import cancel_expired
+from app.order.service.infrastructure.taskiq.tasks.order.process_payment_jobs import process_jobs
+from app.order.usecase.order.process_payment_jobs import ProcessPaymentJobs
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout, ReconciliationOutcome
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.models.book import BookPopularityStatsModel
@@ -38,7 +42,7 @@ from app.product.service.infrastructure.taskiq.tasks.book import update_popular_
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel, UserModel
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
+from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
 
 
 async def add_shop(db_session):
@@ -78,17 +82,41 @@ def new_order(user_id, books, *, created_at=None):
     return order
 
 
-def reconcile_usecase(db_session, *, cart_repository):
-    profile_refresh = Mock(spec=CustomerRecoProfileRefresh)
-    usecase = ReconcileOrderCheckout(
+def reconcile_usecase(db_session):
+    return ReconcileOrderCheckout(
         transaction=SQLAlchemyTransaction(db_session),
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
-        cart_repository=cart_repository,
-        event_repository=CustomerEventSQLAlchemyREPO(db_session),
-        profile_refresh=profile_refresh,
+        cart_repository=CartSQLAlchemyRepository(db_session),
+        payment_jobs=PaymentJobSQLAlchemyRepository(db_session),
     )
-    return usecase, profile_refresh
+
+
+async def run_payment_jobs(db_session, *, cart_repository=None, profile=None):
+    if profile is None:
+        profile = AsyncMock(spec=CustomerPersonalBooksRecoProfile)
+        profile.rebuild_after_purchase.return_value = True
+    processor = ProcessPaymentJobs(
+        transaction=SQLAlchemyTransaction(db_session),
+        payment_jobs=PaymentJobSQLAlchemyRepository(db_session),
+        cart_repository=cart_repository or CartSQLAlchemyRepository(db_session),
+        order_repository=OrderSQLAlchemyRepository(db_session),
+        event_repository=CustomerEventSQLAlchemyREPO(db_session),
+    )
+
+    class WorkerProvider(Provider):
+        jobs = from_context(ProcessPaymentJobs, scope=Scope.APP)
+        reco_profile = from_context(CustomerPersonalBooksRecoProfile, scope=Scope.APP)
+
+    container = make_async_container(
+        WorkerProvider(),
+        context={ProcessPaymentJobs: processor, CustomerPersonalBooksRecoProfile: profile},
+    )
+    try:
+        await process_jobs(container)
+    finally:
+        await container.close()
+    return profile
 
 
 def paid_checkout(order_id, payment_id, amount_total, *, paid_at=None):
@@ -118,7 +146,7 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
     order.payment.transaction_id = f"cs_purchase_{order.payment.id}"
     await db_session.commit()
     paid_at = datetime(2026, 12, 1, 23, 55, tzinfo=timezone.utc)
-    reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
+    reconcile = reconcile_usecase(db_session)
 
     await reconcile.apply(paid_checkout(order.id, other_order.payment.id, 4000, paid_at=paid_at))
     assert order.status == OrderStatusENUM.PENDING
@@ -132,6 +160,15 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
     assert order.status == OrderStatusENUM.PAID
     assert order.payment.status == PaymentStatusENUM.SUCCESS
     assert order.payment.paid_at == paid_at
+    async with db_session.begin():
+        assert not (await db_session.scalars(select(CustomerEventModel))).all()
+        assert len((await db_session.scalars(select(CartItemModel))).all()) == 3
+        assert set((await db_session.scalars(select(PaymentJobModel.kind))).all()) == {
+            PaymentJobKind.CART, PaymentJobKind.RECOMMENDATIONS,
+        }
+
+    refresh = await run_payment_jobs(db_session)
+    await run_payment_jobs(db_session, profile=refresh)
     signals = (
         await db_session.scalars(select(CustomerEventModel).order_by(CustomerEventModel.book_id))
     ).all()
@@ -148,34 +185,113 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
         (second.category_id, second.author_id),
     ]
     assert (await db_session.scalars(select(CartItemModel.book_id))).all() == [not_bought.id]
-    refresh.after_events_saved.assert_awaited_once_with(user_id)
+    refresh.rebuild_after_purchase.assert_awaited_once_with(user_id)
 
 
 @pytest.mark.asyncio
-async def test_payment_rolls_back_events_when_cart_write_fails(db_session, shop):
+async def test_cart_cleanup_failure_does_not_undo_payment_and_can_be_retried(db_session, shop, monkeypatch):
     user_id, books = shop
     order = new_order(user_id, [(books[0], 1)])
-    db_session.add(order)
+    db_session.add_all([order, CartModel(user_id=user_id, items=[CartItemModel(book_id=books[0].id)])])
     await db_session.flush()
     order_id, payment_id = order.id, order.payment.id
     order.payment.transaction_id = f"cs_purchase_{payment_id}"
     await db_session.commit()
-    cart_repository = Mock(
-        spec=CartSQLAlchemyRepository,
-        remove_items_by_customer_and_books=AsyncMock(side_effect=RuntimeError("cart write failed")),
-    )
-    reconcile, refresh = reconcile_usecase(db_session, cart_repository=cart_repository)
+    reconcile = reconcile_usecase(db_session)
+    checkout = paid_checkout(order_id, payment_id, 1000)
+    assert await reconcile.apply(checkout) == ReconciliationOutcome.PAID
 
-    with pytest.raises(RuntimeError, match="cart write failed"):
-        await reconcile.apply(paid_checkout(order_id, payment_id, 1000))
+    carts = CartSQLAlchemyRepository(db_session)
+    original_remove = carts.remove_unchanged_items
 
-    payment = await db_session.get(PaymentModel, payment_id)
-    stored_order = await db_session.get(OrderModel, order_id)
-    assert payment.status == PaymentStatusENUM.PENDING
-    assert payment.paid_at is None
-    assert stored_order.status == OrderStatusENUM.PENDING
-    assert not (await db_session.scalars(select(CustomerEventModel))).all()
-    refresh.after_events_saved.assert_not_awaited()
+    async def delete_then_fail(snapshot):
+        await original_remove(snapshot)
+        raise RuntimeError("cart write failed")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(carts, "remove_unchanged_items", delete_then_fail)
+        refresh = await run_payment_jobs(db_session, cart_repository=carts)
+    refresh.rebuild_after_purchase.assert_awaited_once_with(user_id)
+
+    async with db_session.begin():
+        payment = await db_session.get(PaymentModel, payment_id)
+        stored_order = await db_session.get(OrderModel, order_id)
+        assert payment.status == PaymentStatusENUM.SUCCESS
+        assert payment.paid_at is not None
+        assert stored_order.status == OrderStatusENUM.PAID
+        assert len((await db_session.scalars(select(CustomerEventModel))).all()) == 1
+        assert len((await db_session.scalars(select(CartItemModel))).all()) == 1
+        job = (await db_session.scalars(select(PaymentJobModel))).one()
+        assert job.kind == PaymentJobKind.CART
+        assert job.attempts == 1
+        assert job.available_at > datetime.now(timezone.utc)
+        job.available_at = datetime.now(timezone.utc)
+
+    assert await reconcile.apply(checkout) == ReconciliationOutcome.UNCHANGED
+    await run_payment_jobs(db_session, profile=refresh)
+    assert not (await db_session.scalars(select(CartItemModel))).all()
+    assert not (await db_session.scalars(select(PaymentJobModel))).all()
+    refresh.rebuild_after_purchase.assert_awaited_once_with(user_id)
+
+
+@pytest.mark.asyncio
+async def test_cart_job_preserves_updated_and_recreated_items(db_session, shop):
+    user_id, books = shop
+    order = new_order(user_id, [(book, 1) for book in books])
+    updated, recreated, unchanged = (CartItemModel(book_id=book.id) for book in books)
+    cart = CartModel(user_id=user_id, items=[updated, recreated, unchanged])
+    db_session.add_all([order, cart])
+    await db_session.flush()
+    checkout = paid_checkout(order.id, order.payment.id, 3000)
+    order.payment.transaction_id = checkout.session_id
+    await db_session.commit()
+    assert await reconcile_usecase(db_session).apply(checkout) == ReconciliationOutcome.PAID
+
+    async with db_session.begin():
+        updated.quantity = 2
+        await db_session.delete(recreated)
+        await db_session.flush()
+        db_session.add(CartItemModel(cart_id=cart.id, book_id=books[1].id))
+
+    await run_payment_jobs(db_session)
+    assert dict((await db_session.execute(select(CartItemModel.book_id, CartItemModel.quantity))).all()) == {
+        books[0].id: 2,
+        books[1].id: 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_recommendations_are_retried_without_rewriting_purchase_events(db_session, shop):
+    user_id, (book, *_) = shop
+    order = new_order(user_id, [(book, 1)])
+    db_session.add(order)
+    await db_session.flush()
+    checkout = paid_checkout(order.id, order.payment.id, 1000)
+    order.payment.transaction_id = checkout.session_id
+    await db_session.commit()
+    webhook = StripeCheckoutWebhook("evt_retry_recommendations", "checkout.session.completed",
+                                     checkout.session_id, checkout)
+    reconcile = reconcile_usecase(db_session)
+    assert await reconcile.process_webhook(webhook) == ReconciliationOutcome.PAID
+
+    refresh = AsyncMock(spec=CustomerPersonalBooksRecoProfile)
+    refresh.rebuild_after_purchase.side_effect = [RuntimeError("Redis unavailable"), False, True]
+    for attempts in (1, 2):
+        await run_payment_jobs(db_session, profile=refresh)
+        assert await reconcile.process_webhook(webhook) == ReconciliationOutcome.UNCHANGED
+        async with db_session.begin():
+            job = (await db_session.scalars(select(PaymentJobModel))).one()
+            assert job.kind == PaymentJobKind.RECOMMENDATIONS
+            assert job.attempts == attempts
+            assert job.events_saved
+            assert len((await db_session.scalars(select(CustomerEventModel))).all()) == 1
+            job.available_at = datetime.now(timezone.utc)
+
+    await run_payment_jobs(db_session, profile=refresh)
+    assert not (await db_session.scalars(select(PaymentJobModel))).all()
+    assert len((await db_session.scalars(select(CustomerEventModel))).all()) == 1
+    assert refresh.rebuild_after_purchase.await_count == 3
+    assert all(call.args == (user_id,) for call in refresh.rebuild_after_purchase.await_args_list)
 
 
 @pytest.mark.asyncio
@@ -187,14 +303,13 @@ async def test_payment_reconciliation_checks_matching_session_currency_and_amoun
     db_session.add(order)
     await db_session.commit()
 
-    reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
+    reconcile = reconcile_usecase(db_session)
     checkout = paid_checkout(order.id, order.payment.id, 1000)
     assert await reconcile.apply(checkout) == ReconciliationOutcome.UNCHANGED
     checkout = replace(checkout, session_id=order.payment.transaction_id)
     assert await reconcile.apply(replace(checkout, currency="EUR")) == ReconciliationOutcome.UNCHANGED
     assert await reconcile.apply(replace(checkout, amount_total=500)) == ReconciliationOutcome.UNCHANGED
     assert order.status == OrderStatusENUM.PENDING
-    refresh.after_events_saved.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -205,14 +320,14 @@ async def test_complete_zero_amount_checkout_fulfils_without_payment_intent(db_s
     db_session.add(order)
     await db_session.flush()
 
-    reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
+    reconcile = reconcile_usecase(db_session)
     checkout = replace(paid_checkout(order.id, order.payment.id, 0), payment_status="no_payment_required")
     order.payment.transaction_id = checkout.session_id
     await db_session.commit()
     assert await reconcile.apply(replace(checkout, status="open")) == ReconciliationOutcome.UNCHANGED
     assert await reconcile.apply(checkout) == ReconciliationOutcome.PAID
     assert order.payment.payment_intent_id is None
-    refresh.after_events_saved.assert_awaited_once_with(user_id)
+    assert await db_session.get(PaymentJobModel, (order.id, PaymentJobKind.RECOMMENDATIONS)) is not None
 
 
 @pytest.mark.asyncio
@@ -232,7 +347,7 @@ async def test_late_payment_rereserves_all_books_or_marks_refund_required(db_ses
     order.payment.transaction_id = checkout.session_id
     await db_session.commit()
     checkout = replace(checkout, payment_intent_id="pi_purchase_late")
-    reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
+    reconcile = reconcile_usecase(db_session)
     outcome = await reconcile.apply(checkout)
     assert await reconcile.apply(checkout) == ReconciliationOutcome.UNCHANGED
     assert order.payment.status == PaymentStatusENUM.SUCCESS
@@ -245,13 +360,13 @@ async def test_late_payment_rereserves_all_books_or_marks_refund_required(db_ses
         assert order.status == OrderStatusENUM.REFUND_REQUIRED
         assert (first.quantity, second.quantity) == (5, 1)
         assert not purchased_ids
-        refresh.after_events_saved.assert_not_awaited()
+        assert await db_session.get(PaymentJobModel, (order.id, PaymentJobKind.RECOMMENDATIONS)) is None
     else:
         assert outcome == ReconciliationOutcome.PAID
         assert order.status == OrderStatusENUM.PAID
         assert (first.quantity, second.quantity) == (4, 0)
         assert purchased_ids == {first.id, second.id}
-        refresh.after_events_saved.assert_awaited_once_with(user_id)
+        assert await db_session.get(PaymentJobModel, (order.id, PaymentJobKind.RECOMMENDATIONS)) is not None
 
 
 @pytest.mark.asyncio
@@ -311,7 +426,7 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
         retrieve=AsyncMock(side_effect=retrieve),
         find_session_id=AsyncMock(side_effect=find_session_id),
     )
-    reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
+    reconcile = reconcile_usecase(db_session)
 
     @asynccontextmanager
     async def session_factory():
@@ -347,7 +462,7 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
     assert orders["open"].status == orders["unreachable"].status == orders["unknown"].status == OrderStatusENUM.PENDING
     assert orders["future"].status == OrderStatusENUM.PENDING
     assert book.quantity == 7
-    refresh.after_events_saved.assert_awaited_once_with(user_id)
+    assert await db_session.get(PaymentJobModel, (orders["paid"].id, PaymentJobKind.RECOMMENDATIONS)) is not None
     assert gateway.retrieve.await_count == 6
     assert gateway.find_session_id.await_count == 3
 
@@ -427,6 +542,54 @@ async def test_reconciliation_claim_uses_leases_and_skips_locked_orders(engine, 
 
 
 @pytest.mark.asyncio
+async def test_payment_jobs_skip_locked_rows_and_recover_an_expired_lease(engine, setup_db):
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    suffix = uuid4().hex
+    async with sessions.begin() as writer:
+        reader = UserModel(email=f"job-{suffix}@example.org", username=f"job-{suffix}")
+        writer.add(reader)
+        await writer.flush()
+        user_id = reader.id
+        order = new_order(user_id, [])
+        writer.add(order)
+        await writer.flush()
+        order_id = order.id
+        PaymentJobSQLAlchemyRepository(writer).enqueue(order_id, {"1": "42"})
+
+    lease = timedelta(minutes=3)
+    try:
+        async with sessions.begin() as first:
+            cart_claim = await PaymentJobSQLAlchemyRepository(first).claim(lease)
+            assert cart_claim.kind == PaymentJobKind.CART
+            async with asyncio.timeout(3), sessions.begin() as second:
+                reco_claim = await PaymentJobSQLAlchemyRepository(second).claim(lease)
+                assert reco_claim.kind == PaymentJobKind.RECOMMENDATIONS
+
+        async with sessions.begin() as writer:
+            repository = PaymentJobSQLAlchemyRepository(writer)
+            assert await repository.claim(lease) is None
+            orphaned = await repository.get_claimed(cart_claim)
+            orphaned.available_at = datetime.now(timezone.utc) - lease
+
+        async with sessions.begin() as worker:
+            repository = PaymentJobSQLAlchemyRepository(worker)
+            assert await repository.get_claimed(cart_claim) is None
+            recovered = await repository.claim(lease)
+            assert recovered.kind == cart_claim.kind
+            assert recovered.order_id == cart_claim.order_id
+            assert recovered.attempts == 2
+            assert recovered.token != cart_claim.token
+
+        async with sessions.begin() as writer:
+            repository = PaymentJobSQLAlchemyRepository(writer)
+            assert await repository.get_claimed(cart_claim) is None
+            assert await repository.get_claimed(recovered) is not None
+    finally:
+        async with sessions.begin() as writer:
+            await writer.execute(delete(UserModel).where(UserModel.id == user_id))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("same_event", [False, True])
 async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup_db, same_event):
     async with AsyncSession(engine, expire_on_commit=False) as session:
@@ -444,24 +607,27 @@ async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup
 
     async def deliver_webhook(delivery):
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            reconcile, refresh = reconcile_usecase(
-                session, cart_repository=CartSQLAlchemyRepository(session)
-            )
+            reconcile = reconcile_usecase(session)
             await start.wait()
             checkout = paid_checkout(order_id, payment_id, 2000)
             event_id = f"evt_parallel_{order_id}_{0 if same_event else delivery}"
-            await reconcile.process_webhook(StripeCheckoutWebhook(
+            return await reconcile.process_webhook(StripeCheckoutWebhook(
                 event_id, "checkout.session.completed", checkout.session_id, checkout,
             ))
-            return refresh.after_events_saved.await_count
 
     try:
-        calls = await asyncio.wait_for(
+        outcomes = await asyncio.wait_for(
             asyncio.gather(deliver_webhook(0), deliver_webhook(1)), timeout=5
         )
-        assert sorted(calls) == [0, 1]
+        assert sorted(outcomes) == [ReconciliationOutcome.PAID, ReconciliationOutcome.UNCHANGED]
 
-        async with AsyncSession(engine) as session:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            async with session.begin():
+                job = (await session.scalars(
+                    select(PaymentJobModel).where(PaymentJobModel.order_id == order_id)
+                )).one()
+                assert job.kind == PaymentJobKind.RECOMMENDATIONS
+            await run_payment_jobs(session)
             purchased = (await session.scalars(
                 select(CustomerEventModel.book_id)
                 .where(CustomerEventModel.user_id == user_id)

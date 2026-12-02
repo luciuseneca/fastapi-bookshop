@@ -4,7 +4,6 @@ import secrets
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -25,13 +24,13 @@ from app.order.db.models.order import (
 )
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel, UserModel
-from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
+from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel, UserModel, UserStatusENUM
+from tests.integration.order.test_purchase_recommendations import run_payment_jobs
 
 
 class WebhookTestProvider(Provider):
@@ -61,15 +60,14 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
     db_session.add(payment)
     await db_session.commit()
 
-    refresh = AsyncMock(spec=CustomerRecoProfileRefresh)
+    payment_jobs = PaymentJobSQLAlchemyRepository(db_session)
     cart_repository = CartSQLAlchemyRepository(db_session)
     reconciliation = ReconcileOrderCheckout(
         transaction=SQLAlchemyTransaction(db_session),
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
         cart_repository=cart_repository,
-        event_repository=CustomerEventSQLAlchemyREPO(db_session),
-        profile_refresh=refresh,
+        payment_jobs=payment_jobs,
     )
     container = make_async_container(
         WebhookTestProvider(), context={ReconcileOrderCheckout: reconciliation},
@@ -154,9 +152,10 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
                 assert await db_session.get(StripeWebhookEventModel, "evt_paid") is None
 
             with monkeypatch.context() as faults:
-                faults.setattr(cart_repository, "remove_items_by_customer_and_books", AsyncMock(
-                    side_effect=RuntimeError("simulated database failure"),
-                ))
+                def fail_to_enqueue(order_id, cart_snapshot):
+                    raise RuntimeError("payment job write failed")
+
+                faults.setattr(payment_jobs, "enqueue", fail_to_enqueue)
                 response = await client.post("/orders/webhook", content=body, headers=headers)
                 assert response.status_code == 500
             async with db_session.begin():
@@ -164,6 +163,7 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
                     StripeWebhookEventModel.event_id == "evt_paid",
                 )) is None
                 await db_session.refresh(order)
+                customer.status = UserStatusENUM.DISABLED
             assert order.status == OrderStatusENUM.PENDING
 
             for _ in range(2):
@@ -180,6 +180,7 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
                 assert (await db_session.get(StripeWebhookEventModel, "evt_other_session")).outcome == "session_mismatch"
                 assert (await db_session.get(StripeWebhookEventModel, "evt_paid")).outcome == "paid"
 
+        refresh = await run_payment_jobs(db_session)
         events = await db_session.scalars(select(CustomerEventModel).where(
             CustomerEventModel.user_id == user_id,
             CustomerEventModel.event_type == CustomerEventENUM.PURCHASE,
@@ -191,6 +192,6 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
         assert payment.transaction_id == "cs_purchase_webhook_test"
         assert payment.currency == "USD"
         assert event.metada["order_item_id"] == item_id
-        refresh.after_events_saved.assert_awaited_once_with(user_id)
+        refresh.rebuild_after_purchase.assert_awaited_once_with(user_id)
     finally:
         await container.close()
