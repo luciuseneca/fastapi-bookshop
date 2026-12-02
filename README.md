@@ -68,6 +68,13 @@ Stripe по Checkout Session или PaymentIntent с локальными зак
 Для новой покупки создайте новый ключ. При оформлении из корзины первый состав
 сохраняется в позициях заказа.
 
+Новый резерв может создать только активный покупатель. По умолчанию у одного
+покупателя одновременно может быть до 3 неоплаченных заказов и до 75 экземпляров
+во всех активных резервах. Лимиты настраиваются через
+`FASTAPI__ORDER__MAX_ACTIVE_CHECKOUT_ORDERS` и
+`FASTAPI__ORDER__MAX_ACTIVE_CHECKOUT_UNITS`. Резерв учитывается до его
+подтверждения или освобождения.
+
 Обновите схему командой `alembic upgrade head` перед запуском API и воркера
 с новым кодом. Для Checkout подпишите Stripe webhook на `checkout.session.completed`,
 `checkout.session.expired`, `checkout.session.async_payment_succeeded` и

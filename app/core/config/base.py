@@ -153,6 +153,11 @@ class StripeSettings(BaseModel):
         return min(max(self.checkout_ttl_minutes, 35), 1439)
 
 
+class OrderSettings(BaseModel):
+    max_active_checkout_orders: PositiveInt = 3
+    max_active_checkout_units: PositiveInt = 75
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=None,
@@ -179,6 +184,7 @@ class Settings(BaseSettings):
     oauth_google: GoogleOauthSettings
     llm: LLMSettings
     stripe: StripeSettings
+    order: OrderSettings = Field(default_factory=OrderSettings)
 
     @property
     def secure_auth_cookies(self) -> bool:

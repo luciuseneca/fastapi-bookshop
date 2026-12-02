@@ -63,6 +63,19 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
             select(func.pg_advisory_xact_lock(literal(lock_id, type_=BigInteger)))
         )
 
+    async def get_pending_reservation_usage(self, user_id: int) -> tuple[int, int]:
+        stmt = (
+            select(
+                func.count(self.model.id.distinct()),
+                func.coalesce(func.sum(OrderItemModel.quantity), 0),
+            )
+            .select_from(self.model)
+            .outerjoin(OrderItemModel, OrderItemModel.order_id == self.model.id)
+            .where(self.model.user_id == user_id, self.model.status == OrderStatusENUM.PENDING)
+        )
+        order_count, unit_count = (await self.session.execute(stmt)).one()
+        return order_count, unit_count
+
     async def get_by_checkout_intent(self, user_id: int, idempotency_key: str) -> OrderModel | None:
         stmt = self._detail_query().where(
             self.model.user_id == user_id,

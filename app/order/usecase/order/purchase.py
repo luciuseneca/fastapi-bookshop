@@ -24,9 +24,13 @@ from app.order.dto.order.checkout import CheckoutResultDTO, checkout_request_fin
 from app.order.exceptions.order import (
     BooksBusyERR,
     CheckoutIntentConflictERR,
+    CheckoutReservationLimitERR,
+    OrderAmountOutOfRangeERR,
     OrderBookNotAvailableERR,
+    OrderDuplicateBookERR,
     OrderItemsLimitExceededERR,
     OrderQuantityInvalidERR,
+    OrderQuantityLimitExceededERR,
 )
 from app.order.observability import log_order_metric
 from app.order.usecase.order.create_checkout import CreateOrderCheckout, checkout_result
@@ -34,11 +38,17 @@ from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyR
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.pricing import calculate_catalog_line_price, get_catalog_currency, to_minor_units
 from app.shared.service.infrastructure.base import is_exists
+from app.user.db.postgres.models import UserModel, UserRoleENUM, UserStatusENUM
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.user.exception.customer.exists import CustomerNotFoundERR
+from app.user.exception.customer.not_active import CustomerNotActiveERR
+from app.user.exception.jwt.forbidden import JwtRoleForbiddenERR
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
+
+MAX_ORDER_TOTAL = Decimal("99999999.99")
+
 
 class BuyBooks:
     def __init__(
@@ -71,12 +81,21 @@ class BuyBooks:
                 user_id, idempotency_key,
             )
             if order is None:
+                user = await is_exists(
+                    self.user_repository.get_by_id_for_checkout(user_id),
+                    CustomerNotFoundERR(),
+                )
+                if user.status != UserStatusENUM.ACTIVE:
+                    raise CustomerNotActiveERR(code=403)
+                if user.role != UserRoleENUM.CUSTOMER:
+                    raise JwtRoleForbiddenERR()
+
                 if order_data is None:
                     if load_order_data is None:
                         raise ValueError("a cart loader is required for cart checkout")
                     order_data = await load_order_data()
                 order = await self._reserve(
-                    user_id, order_data, payment_method, idempotency_key, fingerprint,
+                    user, order_data, payment_method, idempotency_key, fingerprint,
                 )
             elif order.request_fingerprint != fingerprint:
                 raise CheckoutIntentConflictERR()
@@ -93,7 +112,7 @@ class BuyBooks:
 
     async def _reserve(
         self,
-        user_id: int,
+        user: UserModel,
         order_data: OrderCreateREQT,
         payment_method: PaymentMethodENUM,
         idempotency_key: str,
@@ -103,15 +122,28 @@ class BuyBooks:
         if not 1 <= len(items) <= 10:
             raise OrderItemsLimitExceededERR()
 
-        user = await is_exists(
-            self.user_repository.get_by_id(id=user_id),
-            CustomerNotFoundERR(),
-        )
+        book_ids = [item.book_id for item in items]
+        if len(set(book_ids)) != len(book_ids):
+            raise OrderDuplicateBookERR()
+        if any(item.quantity <= 0 for item in items):
+            raise OrderQuantityInvalidERR()
+
+        limits = settings.order
+        requested_units = sum(item.quantity for item in items)
+        if requested_units > limits.max_active_checkout_units:
+            raise OrderQuantityLimitExceededERR(limits.max_active_checkout_units)
+
+        # The buyer row stays locked through the reservation commit.
+        active_orders, active_units = await self.order_repository.get_pending_reservation_usage(user.id)
+        if (
+            active_orders >= limits.max_active_checkout_orders
+            or active_units + requested_units > limits.max_active_checkout_units
+        ):
+            raise CheckoutReservationLimitERR()
+
         started = monotonic()
         try:
-            books = await self.book_repository.get_list_by_ids_for_update(
-                [item.book_id for item in items],
-            )
+            books = await self.book_repository.get_list_by_ids_for_update(book_ids)
         except DBAPIError as exc:
             _, sqlstate = classify_db_error(exc)
             if sqlstate in {"55P03", "40P01"}:
@@ -131,16 +163,16 @@ class BuyBooks:
         order_items: list[OrderItemModel] = []
         line_items: list[dict] = []
         for item in items:
-            if item.quantity <= 0:
-                raise OrderQuantityInvalidERR()
-
             book = books_map.get(item.book_id)
             if book is None or not book.is_available or book.quantity < item.quantity:
                 raise OrderBookNotAvailableERR(item.book_id)
 
             price = calculate_catalog_line_price(book.price, book.discount_percent, item.quantity)
-            book.quantity -= item.quantity
             total_amount += price.total_amount
+            if not total_amount.is_finite() or not 0 <= total_amount <= MAX_ORDER_TOTAL:
+                raise OrderAmountOutOfRangeERR()
+
+            book.quantity -= item.quantity
             order_items.append(OrderItemModel(
                 book_id=book.id,
                 quantity=item.quantity,

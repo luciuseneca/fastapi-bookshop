@@ -26,6 +26,32 @@ class OrderQuantityInvalidERR(AppException):
     code = 400
 
 
+class OrderDuplicateBookERR(AppException):
+    msg = "each book must appear only once in the order"
+    code = 400
+    error_code = "checkout_duplicate_book"
+
+
+class OrderQuantityLimitExceededERR(AppException):
+    code = 400
+    error_code = "checkout_quantity_limit"
+
+    def __init__(self, unit_limit: int):
+        super().__init__(msg=f"an order can contain up to {unit_limit} books")
+
+
+class CheckoutReservationLimitERR(AppException):
+    msg = "too many books or orders reserved; finish an existing checkout or wait until a reservation is released"
+    code = 409
+    error_code = "checkout_reservation_limit"
+
+
+class OrderAmountOutOfRangeERR(AppException):
+    msg = "order total is outside the supported range"
+    code = 400
+    error_code = "checkout_amount_out_of_range"
+
+
 class OrderBookNotAvailableERR(AppException):
     msg = "book is not available"
     code = 409
