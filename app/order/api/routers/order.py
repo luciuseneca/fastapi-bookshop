@@ -1,11 +1,12 @@
-import json
 from datetime import datetime, timezone
+from typing import Annotated, TypedDict
 
 import stripe
 from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import (
     APIRouter,
     Depends,
+    Header,
     HTTPException,
     Request,
     status,
@@ -17,23 +18,51 @@ from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
 from app.core.config.base import get_settings
 from app.core.db.postgres import SessionDependency
 from app.order.api.requests.order.create import OrderCreateREQT
+from app.order.db.models.order import OrderStatusENUM, PaymentStatusENUM
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
-from app.order.db.sqlalchemy.repositories.order import (
-    OrderSQLAlchemyRepository,
-    PaymentSQLAlchemyRepository,
-)
+from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.dto.order.checkout import CheckoutResultDTO
+from app.order.dto.order.stripe_checkout import StripeCheckout
+from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.order.usecase.order.buy_cart import BuyCart
-from app.order.usecase.order.cancel import CancelOrder
-from app.order.usecase.order.confirm_payment import ConfirmOrderPayment
 from app.order.usecase.order.purchase import BuyBooks
+from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
-from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 
 settings = get_settings()
 
 order_router = APIRouter(prefix="/orders", tags=["⚜ Заказы"])
+
+CheckoutKey = Annotated[
+    str,
+    Header(
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=255,
+        pattern=r"^[!-~]+$",
+        description="Reuse this client-generated key when retrying the same purchase.",
+    ),
+]
+
+
+class CheckoutResponse(TypedDict):
+    order_id: int
+    payment_id: int
+    order_status: OrderStatusENUM
+    payment_status: PaymentStatusENUM
+    checkout_url: str | None
+
+
+def _checkout_response(result: CheckoutResultDTO) -> CheckoutResponse:
+    return {
+        "order_id": result.order_id,
+        "payment_id": result.payment_id,
+        "order_status": result.order_status,
+        "payment_status": result.payment_status,
+        "checkout_url": result.stripe_checkout_url,
+    }
+
 
 @order_router.post(
     "",
@@ -43,18 +72,19 @@ order_router = APIRouter(prefix="/orders", tags=["⚜ Заказы"])
 async def purchase_books_router(
     data: OrderCreateREQT,
     session: SessionDependency,
+    idempotency_key: CheckoutKey,
     user: CustomerAuthorizedREQT = Depends(auth_customer),
-):
+) -> CheckoutResponse:
     purchase = BuyBooks(
         transaction=SQLAlchemyTransaction(session),
         book_repository=BookSQLAlchemyREPO(session),
         user_repository=CustomerSQLAlchemyREPO(session),
         order_repository=OrderSQLAlchemyRepository(session),
-        payment_repository=PaymentSQLAlchemyRepository(session),
+        stripe_checkout=StripeCheckoutGateway(settings.stripe.secret_key),
     )
-    result = await purchase.buy(user_id=user.sub, order_data=data)
+    result = await purchase.buy(user_id=user.sub, order_data=data, idempotency_key=idempotency_key)
 
-    return {"checkout_url": result.stripe_checkout_url}
+    return _checkout_response(result)
 
 
 @order_router.post(
@@ -64,22 +94,23 @@ async def purchase_books_router(
 )
 async def purchase_cart_router(
     session: SessionDependency,
+    idempotency_key: CheckoutKey,
     user: CustomerAuthorizedREQT = Depends(auth_customer),
-):
+) -> CheckoutResponse:
     buy_books = BuyBooks(
         transaction=SQLAlchemyTransaction(session),
         book_repository=BookSQLAlchemyREPO(session),
         user_repository=CustomerSQLAlchemyREPO(session),
         order_repository=OrderSQLAlchemyRepository(session),
-        payment_repository=PaymentSQLAlchemyRepository(session),
+        stripe_checkout=StripeCheckoutGateway(settings.stripe.secret_key),
     )
     purchase = BuyCart(
         cart_repository=CartSQLAlchemyRepository(session),
         buy_books=buy_books,
     )
-    result = await purchase.buy(user_id=user.sub)
+    result = await purchase.buy(user_id=user.sub, idempotency_key=idempotency_key)
 
-    return {"checkout_url": result.stripe_checkout_url}
+    return _checkout_response(result)
 
 
 @order_router.post(
@@ -90,8 +121,7 @@ async def purchase_cart_router(
 @inject
 async def stripe_webhook_router(
     request: Request,
-    session: SessionDependency,
-    profile_refresh: FromDishka[CustomerRecoProfileRefresh],
+    reconciliation: FromDishka[ReconcileOrderCheckout],
 ):
     payload = await request.body()
     sig_header = request.headers.get("stripe-signature")
@@ -102,9 +132,7 @@ async def stripe_webhook_router(
             sig_header=sig_header,
             secret=settings.stripe.webhook_secret,
         )
-    except (ValueError, json.JSONDecodeError):
-        # 400: Stripe считает 4xx неуспехом и ретраит доставку.
-        # 200 (как было) прятал бы событие — оно бы не пришло повторно.
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid payload",
@@ -115,40 +143,17 @@ async def stripe_webhook_router(
             detail="invalid signature",
         )
 
-    if event["type"] == "checkout.session.completed":
-        session_data = event["data"]["object"]
-        if session_data["payment_status"] != "paid":
-            return {"status": "ok"}
-        payment_intent_id = session_data["payment_intent"] if "payment_intent" in session_data else None
-
-        confirm = ConfirmOrderPayment(
-            transaction=SQLAlchemyTransaction(session),
-            order_repository=OrderSQLAlchemyRepository(session),
-            cart_repository=CartSQLAlchemyRepository(session),
-            event_repository=CustomerEventSQLAlchemyREPO(session),
-            profile_refresh=profile_refresh,
-        )
-        await confirm.confirm(
-            order_id=int(session_data["metadata"]["order_id"]),
-            payment_id=int(session_data["metadata"]["payment_id"]),
-            payment_intent_id=payment_intent_id,
+    if event["type"] in {
+        "checkout.session.completed",
+        "checkout.session.async_payment_succeeded",
+        "checkout.session.expired",
+    }:
+        checkout = StripeCheckout.from_payload(
+            event["data"]["object"].to_dict(),
             paid_at=datetime.fromtimestamp(event["created"], tz=timezone.utc),
         )
-
-    elif event["type"] == "checkout.session.expired":
-        # покупатель не оплатил за отведённое время —
-        # отменяем заказ и возвращаем книги на склад
-        session_data = event["data"]["object"]
-
-        cancel = CancelOrder(
-            transaction=SQLAlchemyTransaction(session),
-            order_repository=OrderSQLAlchemyRepository(session),
-            payment_repository=PaymentSQLAlchemyRepository(session),
-            book_repository=BookSQLAlchemyREPO(session),
-        )
-        await cancel.cancel(
-            order_id=int(session_data["metadata"]["order_id"]),
-        )
+        if checkout is not None:
+            await reconciliation.apply(checkout)
 
     return {"status": "ok"}
 

@@ -31,6 +31,7 @@ class BookAdmin(ModelView, model=BookModel):
         BookModel.made_in: "made in",
         BookModel.paper_type: "paper",
         BookModel.issue_year: "year of production",
+        BookModel.price: "base price",
         
         BookModel.discount_percent: "discount",
         BookModel.total_ratings: "total ratings",

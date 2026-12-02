@@ -19,6 +19,7 @@ from app.agents.config.base import (
     AGENT_ANSWER_CACHE_TTL,
 )
 from app.agents.smalltalk import _CONTEXTUAL, normalize_message
+from app.shared.pricing import get_catalog_currency
 from app.shared.service.infrastructure.redis.clients import RedisClient
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ class AgentAnswerCache:
         # so «любовные книги» and «книги любовные» share one cache entry
         words = sorted(normalize_message(message).split())
         digest = hashlib.sha256(" ".join(words).encode("utf-8")).hexdigest()
-        return AGENT_ANSWER_CACHE_KEY.format(digest=digest)
+        return AGENT_ANSWER_CACHE_KEY.format(currency=get_catalog_currency(), digest=digest)
 
     async def get(self, message: str) -> str | None:
         if not is_cacheable(message):

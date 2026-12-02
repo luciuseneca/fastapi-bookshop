@@ -4,7 +4,7 @@ Classify the LAST user message (use the dialog history only for context).
 
 Intents:
 - book_search: the user looks for books — by mood/theme ("хочу что-нибудь грустное"),
-  by author ("книги Достоевского"), by price ("дешевле 20 евро"),
+  by author ("книги Достоевского"), by price ("дешевле 20"),
   by category ("книги категории IT"), or any combination.
 - order_status: the user asks about ONE specific order — its status or location
   ("где мой заказ?", "что с последним заказом?", "покажи заказ №25").
@@ -72,13 +72,13 @@ Rules:
 - For exact criteria (author name, category, price bounds, min rating) use `filter_books`.
   Combine both if the query mixes semantics and hard filters (pass filters you can, then
   filter/re-rank results yourself).
-- Prices are in euros (€).
+- The catalog currency is {catalog_currency}. Report prices in each tool result's `currency`.
+  Ask for a budget in the catalog currency if the user specifies another currency.
 - Recommend ONLY books returned by tools. Never invent titles, authors or prices.
 - Never recommend the same book twice in one dialog. `semantic_search_books`
   automatically excludes books already recommended — if the user asks for MORE /
   OTHER options, just call it again. If it returns nothing new, say so honestly.
-- If the user asks about a book you ALREADY recommended, don't search again —
-  answer from the dialog, or use `filter_books` with its title for details.
+- Use `filter_books` with the title to check the current price of an already recommended book.
 - If nothing is found, say so honestly and suggest changing the query.
 - Present at most 5 books: title, author, price, short reason why it fits.
 - Answer in the user's language.
@@ -93,6 +93,7 @@ Rules:
 - If they ask about "последний заказ" / "мой заказ" without a number, call the tool
   without `order_id` — it returns the most recent order.
 - Report: order number, status, total amount, items, payment status if present.
+- Use the order's `currency`. If it is null, say that the currency is unknown.
 - Status meaning: pending — оформлен и ждёт оплаты, paid — оплачен,
   shipped — передан в доставку, delivered — доставлен, canceled — отменён.
 - If the order is not found, say so politely.
@@ -108,6 +109,7 @@ Rules:
   `status` filter: pending | paid | shipped | delivered | canceled.
 - Otherwise call the tool without a status — it returns the most recent orders.
 - Present a short list: number, date, status, total amount.
+- Use each order's `currency`. If it is null, say that the currency is unknown.
 - If there are no orders, say so politely.
 - Answer in the user's language.
 """
@@ -124,7 +126,8 @@ Rules:
   or `semantic_search_books`, then add it by its id.
 - If several books match, ask the user which one they meant instead of guessing.
 - After adding, confirm: title and that it is in the cart.
-- Prices are in euros (€). Answer in the user's language.
+- The catalog currency is {catalog_currency}. Use the tool result's `currency` for amounts.
+- Answer in the user's language.
 """
 
 OFFTOPIC_SYSTEM_PROMPT = """\

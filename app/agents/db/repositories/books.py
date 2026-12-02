@@ -1,13 +1,14 @@
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.product.db.postgres.models.author import AuthorModel
 from app.product.db.postgres.models.book import BookModel
 from app.product.db.postgres.models.category import BookCategoryModel
+from app.shared.pricing import PRICE_PRECISION, discounted_amount
 
 
 class AgentBooksSQLAlchemyREPO:
@@ -68,11 +69,15 @@ class AgentBooksSQLAlchemyREPO:
                 | BookCategoryModel.slug.ilike(f"%{category_name}%")
             )
 
+        price = func.round(
+            discounted_amount(BookModel.price, BookModel.discount_percent),
+            PRICE_PRECISION,
+        )
         if price_min is not None:
-            stmt = stmt.where(BookModel.price >= price_min)
+            stmt = stmt.where(price >= price_min)
 
         if price_max is not None:
-            stmt = stmt.where(BookModel.price <= price_max)
+            stmt = stmt.where(price <= price_max)
 
         if rating_min is not None:
             stmt = stmt.where(BookModel.rating >= rating_min)

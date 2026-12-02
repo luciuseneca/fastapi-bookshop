@@ -29,6 +29,7 @@ from app.agents.graph.state import (
     AgentState,
 )
 from app.agents.smalltalk import CHITCHAT_FALLBACK_REPLIES, STATIC_INTENT_REPLIES
+from app.shared.pricing import get_catalog_currency
 
 # node names (also used to filter streamed tokens)
 ROUTER_NODE = "router"
@@ -91,6 +92,7 @@ def build_agent_graph(
     """
     get_order_tool = [t for t in order_tools if t.name == "get_order"]
     list_orders_tool = [t for t in order_tools if t.name == "list_orders"]
+    currency = get_catalog_currency()
 
     graph = StateGraph(AgentState)
 
@@ -107,7 +109,7 @@ def build_agent_graph(
         graph,
         name=AgentIntentENUM.BOOK_SEARCH.value,
         chat_model=chat_model,
-        system_prompt=BOOK_SEARCH_SYSTEM_PROMPT,
+        system_prompt=BOOK_SEARCH_SYSTEM_PROMPT.format(catalog_currency=currency),
         tools=book_tools,
         fallback_model=small_chat_model,
     )
@@ -134,7 +136,7 @@ def build_agent_graph(
         graph,
         name=AgentIntentENUM.CART.value,
         chat_model=chat_model,
-        system_prompt=CART_SYSTEM_PROMPT,
+        system_prompt=CART_SYSTEM_PROMPT.format(catalog_currency=currency),
         # needs search tools to resolve a title into a book id
         tools=[*cart_tools, *book_tools],
         fallback_model=small_chat_model,

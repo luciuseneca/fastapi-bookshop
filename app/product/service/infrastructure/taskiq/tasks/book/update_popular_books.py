@@ -15,7 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel
-from app.order.db.models.order import OrderItemModel, PaymentModel, PaymentStatusENUM
+from app.order.db.models.order import OrderItemModel, OrderModel, OrderStatusENUM, PaymentModel, PaymentStatusENUM
 from app.order.db.models.wishlist import WishlistModel
 from app.product.db.postgres.models.book import BookModel, BookPopularityStatsModel
 from app.product.db.postgres.models.review import ReviewModel
@@ -50,7 +50,9 @@ def _confirmed_sales_by_book_and_day(start: datetime, end: datetime):
             func.count().label("sales"),
         )
         .join(PaymentModel, PaymentModel.order_id == OrderItemModel.order_id)
+        .join(OrderModel, OrderModel.id == OrderItemModel.order_id)
         .where(
+            OrderModel.status.not_in([OrderStatusENUM.CANCELED, OrderStatusENUM.REFUND_REQUIRED]),
             PaymentModel.status == PaymentStatusENUM.SUCCESS,
             PaymentModel.paid_at >= start,
             PaymentModel.paid_at < end,

@@ -26,7 +26,7 @@
             </a>
             <div class="list-body">
                 <div class="list-title"><a href="/books/${esc(b.slug)}" style="color:inherit;">${esc(b.title)}</a></div>
-                <div class="list-sub">${fmtPrice(b.price)}</div>
+                <div class="list-sub">${fmtPrice(b.unit_price, b.currency)}</div>
             </div>
             <button class="btn btn-sm" data-cart-btn onclick="addToCart(${b.id})">🧺 В корзину</button>
             <button class="btn btn-danger btn-sm" onclick="removeFromWishlist(${b.id})" title="Удалить">✕</button>

@@ -46,12 +46,12 @@ class BooksFilterArgs(BaseModel):
     )
     price_min: Optional[float] = Field(
         default=None,
-        description="Minimum price in euros",
+        description="Minimum unit price after discounts in the shop's catalog currency",
         ge=0,
     )
     price_max: Optional[float] = Field(
         default=None,
-        description="Maximum price in euros, e.g. 20 for 'cheaper than 20 euros'",
+        description="Maximum unit price after discounts in the shop's catalog currency",
         ge=0,
     )
     rating_min: Optional[float] = Field(

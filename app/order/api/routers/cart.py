@@ -15,6 +15,7 @@ from app.order.usecase.cart.add_item import AddBookToCart
 from app.order.usecase.cart.set_quantity import SetCartItemQuantity
 from app.order.usecase.query_handlers.cart.filter import CartFilterQH
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
+from app.shared.pricing import to_minor_units
 from app.user.api.dependencies import auth_customer
 
 cart_router = APIRouter(prefix="/cart", tags=["🧺 Корзина"])
@@ -85,10 +86,18 @@ async def set_cart_item_quantity_router(
         cart_repository=CartSQLAlchemyRepository(session),
         cart_item_repository=CartItemSQLAlchemyRepository(session),
     )
-    new_quantity = await set_quantity.set(
+    pricing = await set_quantity.set(
         user_id=user.sub,
         book_id=book_id,
         quantity=quantity,
     )
 
-    return {"quantity": new_quantity}
+    if pricing is None:
+        return {"quantity": 0}
+
+    return {
+        "quantity": quantity,
+        "unit_price": str(pricing.unit_price),
+        "total_price": str(pricing.total_amount),
+        "total_minor_units": to_minor_units(pricing.total_amount),
+    }

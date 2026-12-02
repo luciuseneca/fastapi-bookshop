@@ -1,78 +1,75 @@
 import logging
-from datetime import (
-    datetime,
-    timedelta,
-    timezone,
-)
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy.exc import DBAPIError
+from dishka import Scope
 
 from app.core.config.base import get_settings
-from app.core.db.postgres import db_helper
-from app.order.db.sqlalchemy.repositories.order import (
-    OrderSQLAlchemyRepository,
-    PaymentSQLAlchemyRepository,
-)
-from app.order.usecase.order.cancel import CancelOrder
-from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
-from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
+from app.core.db.postgres import DatabaseHelper
+from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
+from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.shared.service.infrastructure.taskiq.broker import taskiq_broker
 
 logger = logging.getLogger(__name__)
 
-# буфер сверх TTL checkout-сессии: обычно протухший заказ отменяет
-# webhook `checkout.session.expired`, задача — страховка на случай,
-# если webhook потерялся или процесс упал между транзакциями BuyBooks
 EXPIRE_BUFFER_MINUTES = 10
 
 
 @taskiq_broker.task(
     task_name="cancel_expired_pending_orders",
-    schedule=[{"cron": "*/10 * * * *"}],  # каждые 10 минут
+    schedule=[{"cron": "*/10 * * * *"}],
 )
 async def cancel_expired_pending_orders() -> None:
-    settings = get_settings()
-    ttl_minutes = settings.stripe.checkout_ttl_minutes + EXPIRE_BUFFER_MINUTES
+    # Import after registering the broker and its tasks.
+    from app.core.container import create_dishka_container
+    from app.order.usecase.order.reconcile import ReconcileOrderCheckout
+
+    ttl_minutes = get_settings().stripe.checkout_ttl_minutes + EXPIRE_BUFFER_MINUTES
     cutoff = datetime.now(tz=timezone.utc) - timedelta(minutes=ttl_minutes)
 
-    async with db_helper.session_factory() as session:
-        order_repository = OrderSQLAlchemyRepository(session)
-
-        expired_ids = await order_repository.get_expired_pending_ids(cutoff)
-
-        if not expired_ids:
-            return
-
-        cancel = CancelOrder(
-            transaction=SQLAlchemyTransaction(session),
-            order_repository=order_repository,
-            payment_repository=PaymentSQLAlchemyRepository(session),
-            book_repository=BookSQLAlchemyREPO(session),
-        )
-
-        canceled = 0
-        # каждый заказ — в своей транзакции: сбой одного не мешает остальным
-        for order_id in expired_ids:
-            try:
-                if await cancel.cancel(order_id):
-                    canceled += 1
-            except DBAPIError:
-                # книги заказа заблокированы (NOWAIT) — пропускаем,
-                # подберём на следующем запуске
-                await session.rollback()
-                logger.warning(
-                    "cancel_expired_pending_orders: order %d skipped (rows locked)",
-                    order_id,
+    container = create_dishka_container()
+    database = await container.get(DatabaseHelper)
+    try:
+        stripe_checkout = await container.get(StripeCheckoutGateway)
+        after_id = 0
+        while True:
+            async with database.session_factory() as session:
+                candidates = await OrderSQLAlchemyRepository(session).get_checkout_reconciliation_candidates(
+                    cutoff, after_id,
                 )
-            except Exception:
-                await session.rollback()
-                logger.exception(
-                    "cancel_expired_pending_orders: order %d failed",
-                    order_id,
-                )
+            if not candidates:
+                break
 
-        logger.info(
-            "cancel_expired_pending_orders: canceled %d of %d expired orders",
-            canceled,
-            len(expired_ids),
-        )
+            after_id = candidates[-1].order_id
+            for candidate in candidates:
+                try:
+                    session_id = candidate.session_id or await stripe_checkout.find_session_id(
+                        order_id=candidate.order_id,
+                        payment_id=candidate.payment_id,
+                        created_at=candidate.created_at,
+                        checkout_expires_at=candidate.checkout_expires_at,
+                    )
+                    if session_id is None:
+                        logger.warning("Stripe checkout could not be located for order %d", candidate.order_id)
+                        continue
+
+                    checkout = await stripe_checkout.retrieve(session_id)
+                    if checkout is None or (
+                        checkout.order_id, checkout.payment_id, checkout.session_id,
+                    ) != (candidate.order_id, candidate.payment_id, session_id):
+                        logger.warning("Stripe checkout could not be verified for order %d", candidate.order_id)
+                        continue
+
+                    async with container(scope=Scope.REQUEST) as request_container:
+                        reconciliation = await request_container.get(ReconcileOrderCheckout)
+                        await reconciliation.apply(checkout)
+                except Exception as exc:
+                    logger.warning(
+                        "Stripe checkout reconciliation will retry order %d (%s)",
+                        candidate.order_id,
+                        type(exc).__name__,
+                    )
+    finally:
+        try:
+            await container.close()
+        finally:
+            await database.dispose()

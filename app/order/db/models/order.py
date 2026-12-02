@@ -9,7 +9,10 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
+    UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
@@ -26,6 +29,7 @@ class OrderStatusENUM(str, PyEnum):
     SHIPPED = "shipped"
     DELIVERED = "delivered"
     CANCELED = "canceled"
+    REFUND_REQUIRED = "refund_required"
 
 
 class OrderItemModel(Base, IDMixin, TimestampMixin):
@@ -82,6 +86,7 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
         Numeric(10, 2), 
         CheckConstraint("amount >= 0"),
     )
+    currency: Mapped[str | None] = mapped_column(String(3))
     method: Mapped[PaymentMethodENUM] = mapped_column(
         pg_enum(PaymentMethodENUM, name="payment_method_enum"),
         nullable=False,
@@ -103,6 +108,8 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
         index=True,
         nullable=True,
     )
+    stripe_checkout_request: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    stripe_checkout_url: Mapped[str | None] = mapped_column(Text)
 
     paid_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -151,6 +158,12 @@ class AddressModel(Base, IDMixin, TimestampMixin):
 
 class OrderModel(Base, IDMixin, TimestampMixin):
     __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_orders_user_id_idempotency_key"),
+    )
+
+    idempotency_key: Mapped[str | None] = mapped_column(String(255))
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(10, 2), 

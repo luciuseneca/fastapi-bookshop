@@ -235,8 +235,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 }[c]));
 
-const fmtPrice = (v) => new Intl.NumberFormat("ru-RU", {
-    style: "currency", currency: "RUB", maximumFractionDigits: 0,
+const fmtPrice = (v, currency) => new Intl.NumberFormat("ru-RU", {
+    style: "currency", currency,
 }).format(v);
 
 const fmtDate = (iso) => new Date(iso).toLocaleDateString("ru-RU", {
@@ -316,7 +316,7 @@ function bookCard(book) {
             <span class="book-author">${esc(author)}</span>
             ${reason}
             <div class="book-meta">
-                <span class="book-price">${fmtPrice(book.price)}</span>
+                <span class="book-price">${fmtPrice(book.unit_price, book.currency)}</span>
                 ${rating} ${availability}
             </div>
         </div>

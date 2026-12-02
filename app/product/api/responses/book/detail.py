@@ -1,17 +1,16 @@
-from decimal import Decimal
 from typing import List, Optional
-from pydantic import BaseModel
+
 from app.product.api.responses.author.detail import AuthorDetailRESP
+from app.product.api.responses.book.pricing import CatalogBookPricingResponse
 from app.product.api.responses.category.detail import CategoryDetailRESP
 from app.product.api.responses.made_in.detail import MadeInDetailRESP
 from app.product.api.responses.paper.detail import PaperTypeDetailRESP
 from app.product.api.responses.review.detail import ReviewDetailRESP
 
-class BookDetailRESP(BaseModel):
+class BookDetailRESP(CatalogBookPricingResponse):
     id: int
     slug: str
     title: str
-    price: Decimal
     pages: int
     quantity: int
     img: Optional[str]
@@ -30,7 +29,3 @@ class BookDetailRESP(BaseModel):
     paper_type: Optional[PaperTypeDetailRESP]
     made_in: Optional[MadeInDetailRESP]
     review: Optional[List[ReviewDetailRESP]] = []
-
-    model_config = {
-        "from_attributes": True
-    }

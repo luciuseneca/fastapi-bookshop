@@ -5,6 +5,7 @@ from pydantic import (
     computed_field,
 )
 from app.product.api.responses.book.for_cart import BookCartItemResponse
+from app.shared.pricing import calculate_catalog_line_price, get_catalog_currency, to_minor_units
 
 class CartItemDetailResponse(BaseModel):
     id: int
@@ -14,13 +15,27 @@ class CartItemDetailResponse(BaseModel):
     @computed_field
     @property
     def total_price(self) -> Decimal:
-        return self.book.price * self.quantity
+        return calculate_catalog_line_price(
+            self.book.price,
+            self.book.discount_percent,
+            self.quantity,
+        ).total_amount
+
+    @computed_field
+    @property
+    def total_minor_units(self) -> int:
+        return to_minor_units(self.total_price)
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class CartResponse(BaseModel):
     items: list[CartItemDetailResponse]
+
+    @computed_field
+    @property
+    def currency(self) -> str:
+        return get_catalog_currency()
 
     @computed_field
     @property

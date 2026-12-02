@@ -27,7 +27,17 @@ class BuyCart:
         self,
         user_id: int,
         payment_method: PaymentMethodENUM = PaymentMethodENUM.CARD,
+        *,
+        idempotency_key: str,
     ) -> CheckoutResultDTO:
+        return await self.buy_books.buy(
+            user_id=user_id,
+            payment_method=payment_method,
+            idempotency_key=idempotency_key,
+            load_order_data=lambda: self._get_order_data(user_id),
+        )
+
+    async def _get_order_data(self, user_id: int) -> OrderCreateREQT:
         cart = await self.cart_repository.get_by_customer_id(user_id=user_id)
 
         if cart is None or not cart.items:
@@ -36,15 +46,9 @@ class BuyCart:
         if len(cart.items) > MAX_CART_ITEMS:
             raise OrderItemsLimitExceededERR()
 
-        order_data = OrderCreateREQT(
+        return OrderCreateREQT(
             items=[
                 OrderItemREQT(book_id=item.book_id, quantity=item.quantity)
                 for item in cart.items
             ]
-        )
-
-        return await self.buy_books.buy(
-            user_id=user_id,
-            order_data=order_data,
-            payment_method=payment_method,
         )

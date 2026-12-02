@@ -1,7 +1,8 @@
 from datetime import datetime
+from hashlib import sha256
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -11,6 +12,7 @@ from app.order.db.models.order import (
     OrderStatusENUM,
     PaymentModel,
 )
+from app.order.dto.order.stripe_checkout import CheckoutReconciliationCandidate
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
 
 
@@ -44,23 +46,48 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         result = await self.session.execute(stmt)
         return result.unique().scalar_one_or_none()
 
-    async def get_expired_pending_ids(
+    async def lock_checkout_intent(self, user_id: int, idempotency_key: str) -> None:
+        digest = sha256(f"order-checkout:{user_id}:{idempotency_key}".encode()).digest()
+        lock_id = int.from_bytes(digest[:8], byteorder="big", signed=True)
+        # Удерживаем блокировку до коммита заказа и резерва. При коллизии
+        # хеша запросы подождут друг друга, но прочитают разные ключи.
+        await self.session.execute(
+            select(func.pg_advisory_xact_lock(literal(lock_id, type_=BigInteger)))
+        )
+
+    async def get_by_checkout_intent(self, user_id: int, idempotency_key: str) -> OrderModel | None:
+        stmt = self._detail_query().where(
+            self.model.user_id == user_id,
+            self.model.idempotency_key == idempotency_key,
+        )
+        result = await self.session.execute(stmt)
+        return result.unique().scalar_one_or_none()
+
+    async def get_checkout_reconciliation_candidates(
         self,
         cutoff: datetime,
+        after_id: int,
         limit: int = 100,
-    ) -> list[int]:
-        """id PENDING-заказов, созданных раньше cutoff (протухшие)."""
+    ) -> list[CheckoutReconciliationCandidate]:
         stmt = (
-            select(self.model.id)
+            select(
+                self.model.id,
+                PaymentModel.id,
+                PaymentModel.transaction_id,
+                self.model.created_at,
+                PaymentModel.stripe_checkout_request["expires_at"].as_integer(),
+            )
+            .join(PaymentModel, PaymentModel.order_id == self.model.id)
             .where(
                 self.model.status == OrderStatusENUM.PENDING,
                 self.model.created_at < cutoff,
+                self.model.id > after_id,
             )
             .order_by(self.model.id)
             .limit(limit)
         )
         result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        return [CheckoutReconciliationCandidate(*row) for row in result]
 
     async def get_by_id_for_customer(
         self,

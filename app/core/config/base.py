@@ -1,6 +1,7 @@
 from functools import lru_cache
 import os
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, PositiveInt, PostgresDsn, field_validator
 from pydantic_settings import (
@@ -24,6 +25,7 @@ class AppSettings(BaseModel):
     secret_key: str
     templates_dir: Path
     discovery_treatment_percent: int = Field(default=50, ge=0, le=100)
+    catalog_currency: Literal["USD", "EUR", "RUB"] = "USD"
 
 
 class DBSettings(BaseModel):
@@ -141,7 +143,7 @@ class LLMSettings(BaseModel):
 class StripeSettings(BaseModel):
     secret_key: str
     webhook_secret: str
-    checkout_ttl_minutes: int = 30
+    checkout_ttl_minutes: int = Field(default=30, ge=30, le=1440)
     success_url: str = "http://127.0.0.1:8000/api/orders/success?order_id={order_id}"
     cancel_url: str = "http://127.0.0.1:8000/api/orders/cancel?order_id={order_id}"
 

@@ -9,6 +9,7 @@ from app.order.exceptions.cart import (
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.product.exceptions import BookNotFoundERR, BookUnavailableERR
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
+from app.shared.pricing import CatalogLinePrice, calculate_catalog_line_price
 from app.shared.service.infrastructure.base import is_exists
 
 class SetCartItemQuantity:
@@ -30,7 +31,7 @@ class SetCartItemQuantity:
         self.cart_repository = cart_repository
         self.cart_item_repository = cart_item_repository
 
-    async def set(self, user_id: int, book_id: int, quantity: int) -> int:
+    async def set(self, user_id: int, book_id: int, quantity: int) -> CatalogLinePrice | None:
         async with self._transaction:
             cart = await is_exists(
                 self.cart_repository.get_by_customer_id(user_id=user_id),
@@ -47,7 +48,7 @@ class SetCartItemQuantity:
 
             if quantity == 0:
                 await self.cart_item_repository.remove(item)
-                return 0
+                return None
 
             book = await is_exists(
                 self.book_repository.get_by_id(id=book_id),
@@ -62,4 +63,4 @@ class SetCartItemQuantity:
                 raise BookStockExceededERR(available=book.quantity)
 
             item.quantity = quantity
-            return quantity
+            return calculate_catalog_line_price(book.price, book.discount_percent, quantity)

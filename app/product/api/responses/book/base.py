@@ -1,13 +1,12 @@
-from pydantic import BaseModel
 from typing import Optional
-from decimal import Decimal
+
+from app.product.api.responses.book.pricing import CatalogBookPricingResponse
 from app.product.db.postgres.models.book import BookModel
 
-class BookBaseRESP(BaseModel):
+class BookBaseRESP(CatalogBookPricingResponse):
     id: int
     slug: str
     title: str
-    price: Decimal
     quantity: int
     img: Optional[str]
     discount_percent: Optional[int]
@@ -16,10 +15,6 @@ class BookBaseRESP(BaseModel):
     total_sales: Optional[int]
     sum_ratings: Optional[int]
     is_available: bool
-
-    model_config = {
-        "from_attributes": True
-    }
 
     @classmethod
     def _extract_common(cls, book: BookModel) -> dict:

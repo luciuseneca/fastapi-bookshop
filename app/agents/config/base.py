@@ -32,7 +32,7 @@ AGENT_MESSAGE_TOO_LONG_MESSAGE = (
 AGENT_MESSAGE_HARD_MAX_CHARS = 10_000
 
 # --- answer cache (Redis, shared across users) ---
-AGENT_ANSWER_CACHE_KEY = "agent:chat:cache:{digest}"
+AGENT_ANSWER_CACHE_KEY = "agent:chat:cache:v2:{currency}:{digest}"
 AGENT_ANSWER_CACHE_TTL = 60 * 60  # 1h — catalog/prices may change
 AGENT_ANSWER_CACHE_MIN_CHARS = 5
 

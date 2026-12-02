@@ -15,16 +15,45 @@
 {% block scripts %}
 <script>
 (async () => {
-    if (!await requireAuth()) return;
+    const token = await requireAuth();
+    if (!token) return;
     const root = document.getElementById("cart-content");
+    const checkoutStorageKey = `bookshop_checkout:${tokenPayload(token).sub}`;
 
     const MAX_ITEMS = 10;         // максимум позиций в одном заказе
     let items = [];               // позиции корзины (с сервера)
     let selected = new Set();     // book_id выбранных позиций
+    let checkoutIntent = readCheckoutIntent();
+    let checkoutInFlight = false;
+    let currency;
 
+    function readCheckoutIntent() {
+        try {
+            const intent = JSON.parse(sessionStorage.getItem(checkoutStorageKey));
+            if (typeof intent?.key === "string" && Array.isArray(intent.items) && intent.items.length) {
+                return intent;
+            }
+        } catch { /* при недоступном хранилище повтор возможен в открытой вкладке */ }
+        return null;
+    }
+
+    function saveCheckoutIntent(intent) {
+        checkoutIntent = intent;
+        try {
+            if (intent) sessionStorage.setItem(checkoutStorageKey, JSON.stringify(intent));
+            else sessionStorage.removeItem(checkoutStorageKey);
+        } catch { /* ключ остаётся в памяти вкладки */ }
+    }
+
+    function checkoutButton() {
+        const label = checkoutInFlight ? "Проверяем заказ…" : checkoutIntent
+            ? "Продолжить оформление" : `Оформить заказ${selected.size ? ` (${selected.size})` : ""}`;
+        const disabled = checkoutInFlight || (!checkoutIntent && !selected.size);
+        return `<button class="btn btn-block" id="checkout-btn" style="margin-top:1rem;"
+                        ${disabled ? "disabled" : ""}>${label}</button>`;
+    }
     const stock = (it) => it.book.quantity;                       // остаток на складе
     const inStock = (it) => it.book.is_available && stock(it) > 0;
-    const lineTotal = (it) => it.book.price * it.quantity;
 
     function itemRow(it) {
         const b = it.book;
@@ -39,7 +68,7 @@
             </a>
             <div class="list-body">
                 <div class="list-title"><a href="/books/${esc(b.slug ?? "")}" style="color:inherit;">${esc(b.title)}</a></div>
-                <div class="list-sub">${fmtPrice(b.price)} за шт.</div>
+                <div class="list-sub">${fmtPrice(b.unit_price, b.currency)} за шт.</div>
                 ${dead ? '<div class="qty-stock">Нет в наличии</div>' : ""}
             </div>
             ${dead ? "" : `
@@ -52,24 +81,28 @@
                 </div>
                 ${it.quantity >= stock(it) ? `<div class="qty-stock">осталось ${stock(it)} шт.</div>` : ""}
             </div>`}
-            <div class="list-price">${fmtPrice(lineTotal(it))}</div>
+            <div class="list-price">${fmtPrice(it.total_price, b.currency)}</div>
         </div>`;
     }
 
     function summary() {
+        if (checkoutIntent) {
+            return `
+            <aside class="card summary-card">
+                ${checkoutButton()}
+                <div class="selection-hint">Продолжим с товарами и количеством из первой попытки.</div>
+            </aside>`;
+        }
         const sel = items.filter(it => selected.has(it.book.id));
         const totalQty = sel.reduce((s, it) => s + it.quantity, 0);
-        const totalSum = sel.reduce((s, it) => s + lineTotal(it), 0);
+        const totalMinorUnits = sel.reduce((sum, item) => sum + item.total_minor_units, 0);
         return `
         <aside class="card summary-card">
             <h3 style="margin-bottom:.75rem;">Итого</h3>
             <div class="summary-row"><span>Позиции</span><span>${sel.length} из ${items.length}</span></div>
             <div class="summary-row"><span>Товары</span><span>${totalQty} шт.</span></div>
-            <div class="summary-row summary-total"><span>К оплате</span><span>${fmtPrice(totalSum)}</span></div>
-            <button class="btn btn-block" id="checkout-btn" style="margin-top:1rem;"
-                    ${sel.length === 0 ? "disabled" : ""}>
-                Оформить заказ${sel.length ? ` (${sel.length})` : ""}
-            </button>
+            <div class="summary-row summary-total"><span>К оплате</span><span>${fmtPrice(totalMinorUnits / 100, currency)}</span></div>
+            ${checkoutButton()}
             <div class="selection-hint">Можно выбрать не больше ${MAX_ITEMS} позиций за один заказ.</div>
         </aside>`;
     }
@@ -77,7 +110,9 @@
     function render() {
         if (!items.length) {
             root.innerHTML = emptyState("🧺", "Корзина пуста — загляните в каталог!") +
-                '<div style="text-align:center;"><a class="btn" href="/books">В каталог</a></div>';
+                '<div style="text-align:center;"><a class="btn" href="/books">В каталог</a></div>' +
+                (checkoutIntent ? summary() : "");
+            document.getElementById("checkout-btn")?.addEventListener("click", checkout);
             return;
         }
 
@@ -130,7 +165,7 @@
 
         btn.disabled = true;
         try {
-            const { quantity } = await apiFetch(
+            const { quantity, unit_price, total_price, total_minor_units } = await apiFetch(
                 `/books/cart/${bookId}/quantity?quantity=${newQty}`,
                 { method: "PATCH", auth: "required" },
             );
@@ -141,6 +176,9 @@
                 toast("Товар убран из корзины", "success");
             } else {
                 it.quantity = quantity;
+                it.book.unit_price = unit_price;
+                it.total_price = total_price;
+                it.total_minor_units = total_minor_units;
             }
             render();
         } catch (err) {
@@ -149,40 +187,57 @@
         }
     }
 
-    async function checkout(e) {
-        const sel = items.filter(it => selected.has(it.book.id));
-        if (!sel.length) return;
+    async function checkout() {
+        if (checkoutInFlight) return;
+        if (!checkoutIntent) {
+            const orderItems = items.filter(it => selected.has(it.book.id)).map(it => ({
+                book_id: it.book.id,
+                quantity: it.quantity,
+            }));
+            if (!orderItems.length) return;
+            const key = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                byte => byte.toString(16).padStart(2, "0")).join("");
+            saveCheckoutIntent({ key, items: orderItems });
+        }
 
-        const btn = e.currentTarget;
-        btn.disabled = true;
-        btn.textContent = "Переходим к оплате…";
+        checkoutInFlight = true;
+        render();
         try {
-            const { checkout_url } = await apiFetch("/orders", {
+            const result = await apiFetch("/orders", {
                 method: "POST",
                 auth: "required",
-                json: {
-                    items: sel.map(it => ({
-                        book_id: it.book.id,
-                        quantity: it.quantity,
-                    })),
-                },
+                headers: { "Idempotency-Key": checkoutIntent.key },
+                json: { items: checkoutIntent.items },
             });
-            if (checkout_url) {
-                location.href = checkout_url;          // редирект на Stripe Checkout
+            if (result.checkout_url) {
+                location.href = result.checkout_url;
+            } else if (result.order_status === "pending" && result.payment_status === "pending") {
+                toast("Проверяем состояние оплаты. Повторите оформление через несколько секунд.");
             } else {
-                toast("Заказ оформлен", "success");
-                location.reload();
+                saveCheckoutIntent(null);
+                if (["paid", "shipped", "delivered"].includes(result.order_status)) {
+                    toast(`Заказ №${result.order_id} оплачен`, "success");
+                } else if (result.order_status === "refund_required") {
+                    toast(`Оплата заказа №${result.order_id} получена. Заказ ожидает возврата средств.`);
+                } else {
+                    toast(`Заказ №${result.order_id} больше недоступен для оплаты`);
+                }
             }
         } catch (err) {
+            if (err.status === 422 || ["checkout_stock_unavailable", "checkout_idempotency_conflict"].includes(err.code)) {
+                saveCheckoutIntent(null);
+            }
             toast(err.message, "error");
-            btn.disabled = false;
-            btn.textContent = "Оформить заказ";
+        } finally {
+            checkoutInFlight = false;
+            render();
         }
     }
 
     try {
         const cart = await apiFetch("/books/cart/by/user", { auth: "required" });
         items = cart.items;
+        currency = cart.currency;
 
         // по умолчанию выбираем первые MAX_ITEMS доступных позиций
         items.filter(inStock).slice(0, MAX_ITEMS)
@@ -190,7 +245,8 @@
 
         render();
     } catch (e) {
-        root.innerHTML = emptyState("😕", e.message);
+        root.innerHTML = emptyState("😕", e.message) + (checkoutIntent ? summary() : "");
+        document.getElementById("checkout-btn")?.addEventListener("click", checkout);
     }
 })();
 </script>

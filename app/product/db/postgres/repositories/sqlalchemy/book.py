@@ -27,7 +27,7 @@ from app.shared.api.requests.cursor_pagintaion import (
 )
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
 from app.shared.dto.cursor_pagination import CursorPaginationDTO
-from app.order.db.models.order import OrderItemModel, OrderModel, PaymentModel, PaymentStatusENUM
+from app.order.db.models.order import OrderItemModel, OrderModel, OrderStatusENUM, PaymentModel, PaymentStatusENUM
 from app.order.db.models.wishlist import WishlistModel
 
 # Размер скользящего окна "Популярного": суммируем дневные popularity_score
@@ -82,7 +82,11 @@ class BookSQLAlchemyREPO(BaseSQLAlchemyREPO[BookModel]):
             select(OrderItemModel.book_id)
             .join(OrderModel, OrderModel.id == OrderItemModel.order_id)
             .join(PaymentModel, PaymentModel.order_id == OrderModel.id)
-            .where(OrderModel.user_id == user_id, PaymentModel.status == PaymentStatusENUM.SUCCESS)
+            .where(
+                OrderModel.user_id == user_id,
+                OrderModel.status.not_in([OrderStatusENUM.CANCELED, OrderStatusENUM.REFUND_REQUIRED]),
+                PaymentModel.status == PaymentStatusENUM.SUCCESS,
+            )
             .distinct()
         )
         return set(await self.session.scalars(stmt))
@@ -197,10 +201,12 @@ class BookSQLAlchemyREPO(BaseSQLAlchemyREPO[BookModel]):
     async def get_list_by_ids_for_update(
         self,
         book_ids: List[int],
+        *,
+        nowait: bool = True,
     ) -> List[BookModel]:
         """
-        Блокирует строки книг (SELECT ... FOR UPDATE NOWAIT)
-        для безопасного резервирования количества при покупке.
+        Блокирует строки книг для согласованного изменения остатка.
+        По умолчанию запрос оформления сразу возвращает конфликт при занятой строке.
 
         ORDER BY id — обязателен: все транзакции берут блокировки
         в одном порядке, что исключает deadlock между заказами
@@ -213,7 +219,8 @@ class BookSQLAlchemyREPO(BaseSQLAlchemyREPO[BookModel]):
             select(self.model)
             .where(self.model.id.in_(book_ids))
             .order_by(self.model.id)
-            .with_for_update(nowait=True)
+            .with_for_update(nowait=nowait)
+            .execution_options(populate_existing=True)
         )
 
         result = await self.session.execute(stmt)

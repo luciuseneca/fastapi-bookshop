@@ -63,6 +63,8 @@ class OrderAdmin(ModelView, model=OrderModel):
     column_details_exclude_list = [
         OrderModel.items,
         OrderModel.payment,
+        OrderModel.idempotency_key,
+        OrderModel.request_fingerprint,
     ]
 
     # form
@@ -162,6 +164,7 @@ class PaymentAdmin(ModelView, model=PaymentModel):
     column_labels = {
         PaymentModel.order_id: "order ID",
         PaymentModel.transaction_id: "transaction ID",
+        PaymentModel.payment_intent_id: "payment intent ID",
         PaymentModel.paid_at: "paid at",
         PaymentModel.created_at: "created at",
         PaymentModel.updated_at: "updated at",
@@ -175,6 +178,7 @@ class PaymentAdmin(ModelView, model=PaymentModel):
         PaymentModel.id,
         PaymentModel.order_id,
         PaymentModel.amount,
+        PaymentModel.currency,
         PaymentModel.method,
         PaymentModel.status,
         PaymentModel.transaction_id,
@@ -194,6 +198,11 @@ class PaymentAdmin(ModelView, model=PaymentModel):
     column_filters = [
         PaymentStatusFilter(),
         PaymentMethodFilter(),
+    ]
+
+    column_details_exclude_list = [
+        PaymentModel.stripe_checkout_request,
+        PaymentModel.stripe_checkout_url,
     ]
 
     page_size = 25
