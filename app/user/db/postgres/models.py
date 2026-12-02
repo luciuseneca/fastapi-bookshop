@@ -80,7 +80,7 @@ class UserModel(Base, IDMixin, TimestampMixin):
     )
     orders: Mapped[list["OrderModel"]] = relationship(
         back_populates="user",
-        cascade="all, delete-orphan",
+        passive_deletes="all",
         lazy="noload",
     )
     addresses: Mapped[list["AddressModel"]] = relationship(

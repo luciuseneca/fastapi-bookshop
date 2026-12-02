@@ -20,14 +20,10 @@ class PaymentJobSQLAlchemyRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    def enqueue(self, order_id: int, cart_snapshot: dict[str, str]) -> None:
+    def enqueue(self, order_id: int, *, clear_cart: bool) -> None:
         self._session.add(PaymentJobModel(order_id=order_id, kind=PaymentJobKind.RECOMMENDATIONS))
-        if cart_snapshot:
-            self._session.add(PaymentJobModel(
-                order_id=order_id,
-                kind=PaymentJobKind.CART,
-                cart_snapshot=cart_snapshot,
-            ))
+        if clear_cart:
+            self._session.add(PaymentJobModel(order_id=order_id, kind=PaymentJobKind.CART))
 
     async def claim(self, lease: timedelta) -> PaymentJobClaim | None:
         job = await self._session.scalar(

@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.order.db.models.fulfillment import OrderFulfillmentTransitionModel
 from app.order.db.models.order import (
     OrderItemModel,
     OrderModel,
@@ -117,6 +118,22 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
             if match is not None:
                 return match.order_id, match.id
         return None, None
+
+    def add_fulfillment_transition(self, transition: OrderFulfillmentTransitionModel) -> None:
+        self.session.add(transition)
+
+    async def list_fulfillment_transitions(self, order_id: int) -> list[OrderFulfillmentTransitionModel]:
+        stmt = (
+            select(OrderFulfillmentTransitionModel)
+            .where(OrderFulfillmentTransitionModel.order_id == order_id)
+            .order_by(OrderFulfillmentTransitionModel.created_at, OrderFulfillmentTransitionModel.from_status)
+        )
+        return list((await self.session.scalars(stmt)).all())
+
+    async def lock_stripe_payment_review(self, event_id: str) -> StripePaymentReviewModel | None:
+        return await self.session.get(
+            StripePaymentReviewModel, event_id, with_for_update=True, populate_existing=True,
+        )
 
     async def get_stripe_binding_conflict(
         self, payment_id: int, session_id: str, payment_intent_id: str | None,

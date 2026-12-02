@@ -1,6 +1,7 @@
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from uuid import uuid4
@@ -11,13 +12,16 @@ from dishka import make_async_container
 from dishka.integrations.fastapi import setup_dishka
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqladmin import Admin
 from sqladmin.authentication import AuthenticationBackend
 
-from app.admin.order.views.order import OrderAdmin
+from app.admin.order.views.order import OrderAdmin, OrderItemAdmin, PaymentAdmin
 from app.admin.order.views.payment_review import StripePaymentReviewAdmin
 from app.order.api.routers.order import order_router, settings
+from app.order.db.models.fulfillment import OrderFulfillmentTransitionModel
 from app.order.db.models.order import (
     OrderItemModel,
     OrderModel,
@@ -28,14 +32,14 @@ from app.order.db.models.order import (
     StripePaymentReviewModel,
     StripeWebhookEventModel,
 )
-from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
+from app.order.usecase.order.fulfillment import update_fulfillment
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
-from app.user.db.postgres.models import UserModel
+from app.user.db.postgres.models import UserModel, UserRoleENUM
 from tests.integration.order.test_purchase_webhook import WebhookTestProvider
 
 
@@ -84,7 +88,6 @@ async def webhook_client(db_session, monkeypatch):
         transaction=SQLAlchemyTransaction(db_session),
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
-        cart_repository=CartSQLAlchemyRepository(db_session),
         payment_jobs=PaymentJobSQLAlchemyRepository(db_session),
     )
     container = make_async_container(
@@ -162,10 +165,16 @@ async def test_signed_async_failure_releases_reservation_once(db_session, webhoo
 
 
 @pytest.mark.asyncio
-async def test_sqladmin_enforces_fulfillment_transitions_and_acknowledges_reviews(db_session, webhook_client):
+async def test_sqladmin_protects_financial_records_and_audits_operator_actions(db_session, webhook_client, caplog):
     customer, order, payment, book = await make_order(db_session, paid=True)
+    order_item = order.items[0]
+    operator = UserModel(email="payment-operator@example.test", username="payment-operator", role=UserRoleENUM.ADMIN)
+    db_session.add(operator)
+    await db_session.commit()
+
     webhook, secret = webhook_client
-    response = await webhook.post("/orders/webhook", **signed_event(secret, "evt_admin_review", "refund.created", {
+    event_id = "evt_admin_review"
+    response = await webhook.post("/orders/webhook", **signed_event(secret, event_id, "refund.created", {
         "id": "re_lifecycle", "object": "refund", "payment_intent": payment.payment_intent_id,
         "amount": 500, "status": "succeeded", "currency": "usd",
     }))
@@ -175,7 +184,7 @@ async def test_sqladmin_enforces_fulfillment_transitions_and_acknowledges_review
         async def authenticate(self, request):
             if request.headers.get("x-test-admin") != "1":
                 return False
-            request.session["admin_id"] = str(customer.id)
+            request.session["admin_id"] = str(operator.id)
             return True
 
     app = FastAPI()
@@ -183,26 +192,100 @@ async def test_sqladmin_enforces_fulfillment_transitions_and_acknowledges_review
         app,
         session_maker=async_sessionmaker(db_session.bind, join_transaction_mode="create_savepoint"),
         authentication_backend=TestAdminAuth(secret_key=secret),
+        templates_dir="app/templates",
     )
-    admin.add_view(OrderAdmin)
-    admin.add_view(StripePaymentReviewAdmin)
-    order_path = f"/admin/{OrderAdmin.identity}/edit/{order.id}"
-    review_path = f"/admin/{StripePaymentReviewAdmin.identity}/edit/evt_admin_review"
+    for view in (OrderAdmin, OrderItemAdmin, PaymentAdmin, StripePaymentReviewAdmin):
+        admin.add_view(view)
+    order_path = f"/admin/{OrderAdmin.identity}"
+    order_details = f"{order_path}/details/{order.id}"
+    ship = f"{order_path}/fulfillment/{order.id}/ship"
+    deliver = f"{order_path}/fulfillment/{order.id}/deliver"
+    review_path = f"/admin/{StripePaymentReviewAdmin.identity}"
+    review_details = f"{review_path}/details/{event_id}"
+    acknowledge = f"{review_path}/acknowledge/{event_id}"
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        assert (await client.get(order_path)).status_code == 302
+        assert (await client.get(order_details)).status_code == 302
+        assert (await client.post(ship, data={"reason": "Dispatched"})).status_code == 302
+        assert (await client.post(acknowledge, data={"reason": "Checked"})).status_code == 302
+
         client.headers["x-test-admin"] = "1"
-        assert (await client.get(order_path)).status_code == 200
-        assert (await client.post(order_path, data={"status": "delivered"})).status_code == 400
-        assert (await client.post(order_path, data={"status": "shipped"})).status_code == 302
-        assert (await client.post(order_path, data={"status": "delivered"})).status_code == 302
-        assert (await client.post(order_path, data={"status": "canceled"})).status_code == 400
-        assert (await client.get(review_path)).status_code == 200
-        assert (await client.post(review_path, data={"reviewed_at": "y"})).status_code == 302
+        for view, pk in (
+            (OrderAdmin, order.id),
+            (OrderItemAdmin, order_item.id),
+            (PaymentAdmin, payment.id),
+            (StripePaymentReviewAdmin, event_id),
+        ):
+            view_path = f"/admin/{view.identity}"
+            assert (await client.post(f"{view_path}/create", data={"status": "canceled"})).status_code == 403
+            assert (await client.post(f"{view_path}/edit/{pk}", data={"status": "canceled"})).status_code == 403
+            assert (await client.delete(f"{view_path}/delete", params={"pks": pk})).status_code == 403
+            assert (await client.post(f"{view_path}/import")).status_code == 403
+
+        details = await client.get(order_details)
+        assert details.status_code == 200
+        assert "Mark shipped" in details.text
+        assert f'action="http://test{ship}"' in details.text
+        assert "Mark delivered" not in details.text
+        csrf_token = re.search(r'name="csrf_token" value="([^"]+)"', details.text).group(1)
+
+        assert (await client.get(ship)).status_code == 405
+        assert (await client.post(ship, data={"reason": "Dispatched"})).status_code == 403
+        assert (await client.post(ship, data={"csrf_token": "wrong", "reason": "Dispatched"})).status_code == 403
+        form = {"csrf_token": csrf_token, "reason": "Dispatched", "author_id": customer.id, "status": "canceled"}
+        assert (await client.post(f"{order_path}/fulfillment/{order.id}/cancel", data=form)).status_code == 404
+        assert (await client.post(deliver, data=form)).status_code == 409
+        assert (await client.post(ship, data=dict(form, reason="  "))).status_code == 400
+        assert (await client.post(ship, data=dict(form, reason="a" * 501))).status_code == 400
+        assert (await client.post(ship, data=form)).status_code == 303
+        assert (await client.post(ship, data=dict(form, reason="Replay"))).status_code == 409
+        details = await client.get(order_details)
+        assert "Mark delivered" in details.text
+        assert "Dispatched" in details.text
+        assert "Mark shipped" not in details.text
+        assert (await client.post(deliver, data=dict(form, reason="Delivery confirmed"))).status_code == 303
+
+        details = await client.get(review_details)
+        assert details.status_code == 200
+        assert "Mark reviewed" in details.text
+        assert (await client.post(acknowledge, data={"reason": "Checked"})).status_code == 403
+        with caplog.at_level(logging.INFO):
+            assert (await client.post(acknowledge, data=dict(form, reason="  Checked in <Stripe>  "))).status_code == 303
+        assert (await client.post(acknowledge, data=dict(form, reason="Replay"))).status_code == 409
+        details = await client.get(review_details)
+        assert details.status_code == 200
+        assert "Mark reviewed" not in details.text
+        assert "Checked in &lt;Stripe&gt;" in details.text
+        assert "Checked in <Stripe>" not in caplog.text
 
     await db_session.refresh(order)
     assert order.status == OrderStatusENUM.DELIVERED
     assert payment.status == PaymentStatusENUM.SUCCESS
     assert book.quantity == 7
-    review = await db_session.get(StripePaymentReviewModel, "evt_admin_review")
+    transitions = await db_session.scalars(
+        select(OrderFulfillmentTransitionModel)
+        .where(OrderFulfillmentTransitionModel.order_id == order.id)
+        .order_by(OrderFulfillmentTransitionModel.created_at, OrderFulfillmentTransitionModel.from_status),
+    )
+    assert [(row.from_status, row.to_status, row.author_id, row.reason) for row in transitions] == [
+        ("paid", "shipped", operator.id, "Dispatched"),
+        ("shipped", "delivered", operator.id, "Delivery confirmed"),
+    ]
+    review = await db_session.get(StripePaymentReviewModel, event_id)
     assert review.reviewed_at is not None
-    assert review.reviewed_by == customer.id
+    assert review.reviewed_by == operator.id
+    assert review.reviewed_reason == "Checked in <Stripe>"
+
+
+@pytest.mark.asyncio
+async def test_fulfillment_rolls_back_if_its_audit_cannot_be_saved(db_session):
+    _, order, _, _ = await make_order(db_session, paid=True)
+    order_id = order.id
+    with pytest.raises(IntegrityError):
+        await update_fulfillment(
+            SQLAlchemyTransaction(db_session), OrderSQLAlchemyRepository(db_session),
+            order_id, OrderStatusENUM.SHIPPED, author_id=-1, reason="Dispatched",
+        )
+
+    order = await db_session.get(OrderModel, order_id)
+    assert order.status == OrderStatusENUM.PAID
+    assert await db_session.get(OrderFulfillmentTransitionModel, (order_id, "shipped")) is None

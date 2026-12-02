@@ -28,6 +28,7 @@ from app.order.db.models.order import (
     PaymentModel,
     PaymentStatusENUM,
 )
+from app.order.db.models.payment_job import PaymentJobModel
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
@@ -71,10 +72,18 @@ async def committed_shop(engine, setup_db):
         yield customer_id, book_id
     finally:
         async with AsyncSession(engine) as session, session.begin():
+            await delete_test_orders(session, customer_id)
             await session.execute(delete(UserModel).where(UserModel.id == customer_id))
             await session.execute(delete(BookModel).where(BookModel.id == book_id))
             await session.execute(delete(BookCategoryModel).where(BookCategoryModel.id == category_id))
             await session.execute(delete(AuthorModel).where(AuthorModel.id == author_id))
+
+
+async def delete_test_orders(session, user_id):
+    order_ids = select(OrderModel.id).where(OrderModel.user_id == user_id)
+    for model in (PaymentJobModel, PaymentModel, OrderItemModel):
+        await session.execute(delete(model).where(model.order_id.in_(order_ids)))
+    await session.execute(delete(OrderModel).where(OrderModel.user_id == user_id))
 
 
 def buy_books(session):
@@ -113,6 +122,7 @@ async def test_cart_retry_reuses_price_quantity_and_stripe_request(db_session, m
     cart_item = CartItemModel(book_id=book.id, quantity=2)
     db_session.add(CartModel(user_id=customer.id, items=[cart_item]))
     await db_session.commit()
+    initial_version = cart_item.version
 
     async def create_after_timeout(request, *, options):
         assert not db_session.in_transaction()
@@ -158,6 +168,7 @@ async def test_cart_retry_reuses_price_quantity_and_stripe_request(db_session, m
         payment = await db_session.get(PaymentModel, first.payment_id)
         line = await db_session.scalar(select(OrderItemModel).where(OrderItemModel.order_id == order.id))
     assert (line.quantity, line.price) == (2, Decimal("14.99"))
+    assert (line.source_cart_item_id, line.source_cart_item_version) == (cart_item.id, initial_version)
     assert order.total_amount == payment.amount == Decimal("29.98")
     assert payment.currency == "EUR"
     assert payment.stripe_checkout_attempt_id == request["metadata"]["checkout_attempt_id"]
@@ -447,7 +458,6 @@ async def test_expired_checkout_restores_stock_after_concurrent_commit(engine, c
             transaction=SQLAlchemyTransaction(session),
             order_repository=OrderSQLAlchemyRepository(session),
             book_repository=BookSQLAlchemyREPO(session),
-            cart_repository=CartSQLAlchemyRepository(session),
             payment_jobs=PaymentJobSQLAlchemyRepository(session),
         )
         assert await reconcile.apply(checkout) == ReconciliationOutcome.CANCELED

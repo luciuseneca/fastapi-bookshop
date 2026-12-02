@@ -17,6 +17,7 @@ class UserAdmin(ModelView, model=UserModel):
     name_plural = "Users"
     icon = "fa-solid fa-user"
     identity = "user"
+    can_delete = False
     admin_ignored_fields = {"interests_onboarding_pending"}
 
     column_labels = {

@@ -1,8 +1,11 @@
+from uuid import UUID
+
 from sqlalchemy import (
     CheckConstraint,
     SmallInteger,
     UniqueConstraint,
     ForeignKey,
+    func,
 )
 from sqlalchemy.orm import (
     Mapped,
@@ -35,12 +38,16 @@ class CartItemModel(Base, IDMixin, TimestampMixin):
 
     quantity: Mapped[int] = mapped_column(
         SmallInteger, 
-        CheckConstraint("quantity > 0"), 
+        CheckConstraint("quantity > 0", name="ck_cart_items_quantity_positive"),
         default=1,
     )
 
     cart_id: Mapped[int] = mapped_column(ForeignKey("carts.id", ondelete="CASCADE"))
     book_id: Mapped[int] = mapped_column(ForeignKey("books.id", ondelete="RESTRICT"))
+    version: Mapped[UUID] = mapped_column(
+        server_default=func.gen_random_uuid(),
+        onupdate=func.gen_random_uuid(),
+    )
 
     __table_args__ = (
         UniqueConstraint("cart_id", "book_id", name="uq_cart_book"),

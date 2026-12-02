@@ -35,7 +35,15 @@ class ProcessPaymentJobs:
                 return None
 
             if claim.kind == PaymentJobKind.CART:
-                await self._cart_repository.remove_unchanged_items(job.cart_snapshot or {})
+                order = await self._order_repository.get_by_id_with_items(job.order_id, load_books=False)
+                await self._cart_repository.remove_unchanged_items(
+                    order.user_id,
+                    [
+                        (item.source_cart_item_id, item.source_cart_item_version, item.book_id, item.quantity)
+                        for item in order.items
+                        if item.source_cart_item_id is not None and item.source_cart_item_version is not None
+                    ],
+                )
                 await self._payment_jobs.complete(job)
                 return None
 

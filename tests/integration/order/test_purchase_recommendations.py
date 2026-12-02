@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 import stripe
 from dishka import Provider, Scope, from_context, make_async_container
-from sqlalchemy import delete, select, update
+from sqlalchemy import Text, cast, delete, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core import container as app_container
@@ -33,6 +33,7 @@ from app.order.dto.order.stripe_checkout import StripeCheckout, StripeCheckoutWe
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.order.service.infrastructure.taskiq.tasks.order import cancel_expired
 from app.order.service.infrastructure.taskiq.tasks.order.process_payment_jobs import process_jobs
+from app.order.usecase.order.buy_cart import BuyCart
 from app.order.usecase.order.process_payment_jobs import ProcessPaymentJobs
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout, ReconciliationOutcome
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
@@ -43,6 +44,7 @@ from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchem
 from app.user.db.postgres.models import CustomerEventENUM, CustomerEventModel, UserModel
 from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
 from app.user.services.infrastructure.customer.reco_profile import CustomerPersonalBooksRecoProfile
+from tests.integration.order.test_checkout_intent import buy_books, create_order_data, delete_test_orders
 
 
 async def add_shop(db_session):
@@ -82,12 +84,19 @@ def new_order(user_id, books, *, created_at=None):
     return order
 
 
+def set_source_cart_items(order, cart):
+    cart_items = {item.book_id: item for item in cart.items}
+    for line in order.items:
+        item = cart_items[line.book_id]
+        line.source_cart_item_id = item.id
+        line.source_cart_item_version = item.version
+
+
 def reconcile_usecase(db_session):
     return ReconcileOrderCheckout(
         transaction=SQLAlchemyTransaction(db_session),
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
-        cart_repository=CartSQLAlchemyRepository(db_session),
         payment_jobs=PaymentJobSQLAlchemyRepository(db_session),
     )
 
@@ -139,10 +148,14 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
     other_order = new_order(user_id, [(first, 1)])
     cart = CartModel(
         user_id=user_id,
-        items=[CartItemModel(book_id=book.id) for book in (first, second, not_bought)],
+        items=[
+            CartItemModel(book_id=book.id, quantity=quantity)
+            for book, quantity in ((first, 3), (second, 1), (not_bought, 1))
+        ],
     )
     db_session.add_all([cart, order, other_order])
     await db_session.flush()
+    set_source_cart_items(order, cart)
     order.payment.transaction_id = f"cs_purchase_{order.payment.id}"
     await db_session.commit()
     paid_at = datetime(2026, 12, 1, 23, 55, tzinfo=timezone.utc)
@@ -192,8 +205,10 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
 async def test_cart_cleanup_failure_does_not_undo_payment_and_can_be_retried(db_session, shop, monkeypatch):
     user_id, books = shop
     order = new_order(user_id, [(books[0], 1)])
-    db_session.add_all([order, CartModel(user_id=user_id, items=[CartItemModel(book_id=books[0].id)])])
+    cart = CartModel(user_id=user_id, items=[CartItemModel(book_id=books[0].id)])
+    db_session.add_all([order, cart])
     await db_session.flush()
+    set_source_cart_items(order, cart)
     order_id, payment_id = order.id, order.payment.id
     order.payment.transaction_id = f"cs_purchase_{payment_id}"
     await db_session.commit()
@@ -204,8 +219,8 @@ async def test_cart_cleanup_failure_does_not_undo_payment_and_can_be_retried(db_
     carts = CartSQLAlchemyRepository(db_session)
     original_remove = carts.remove_unchanged_items
 
-    async def delete_then_fail(snapshot):
-        await original_remove(snapshot)
+    async def delete_then_fail(user_id, snapshot):
+        await original_remove(user_id, snapshot)
         raise RuntimeError("cart write failed")
 
     with monkeypatch.context() as faults:
@@ -242,6 +257,7 @@ async def test_cart_job_preserves_updated_and_recreated_items(db_session, shop):
     cart = CartModel(user_id=user_id, items=[updated, recreated, unchanged])
     db_session.add_all([order, cart])
     await db_session.flush()
+    set_source_cart_items(order, cart)
     checkout = paid_checkout(order.id, order.payment.id, 3000)
     order.payment.transaction_id = checkout.session_id
     await db_session.commit()
@@ -253,11 +269,79 @@ async def test_cart_job_preserves_updated_and_recreated_items(db_session, shop):
         await db_session.flush()
         db_session.add(CartItemModel(cart_id=cart.id, book_id=books[1].id))
 
+    async with db_session.begin():
+        # Returning to the original quantity still represents a changed line.
+        updated.quantity = 1
+
     await run_payment_jobs(db_session)
     assert dict((await db_session.execute(select(CartItemModel.book_id, CartItemModel.quantity))).all()) == {
-        books[0].id: 2,
+        books[0].id: 1,
         books[1].id: 1,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_cart", [False, True])
+async def test_only_unchanged_lines_from_cart_checkout_are_removed(db_session, shop, monkeypatch, from_cart):
+    user_id, books = shop
+    for book in books:
+        book.quantity = 10
+    db_session.add(CartModel(
+        user_id=user_id, items=[CartItemModel(book_id=book.id) for book in books],
+    ))
+    await db_session.commit()
+    monkeypatch.setattr(StripeCheckoutGateway, "create", AsyncMock(return_value=None))
+    purchase = buy_books(db_session)
+    if from_cart:
+        result = await BuyCart(CartSQLAlchemyRepository(db_session), purchase).buy(
+            user_id, idempotency_key="cart-snapshot",
+        )
+    else:
+        result = await purchase.buy(
+            user_id, create_order_data(books[0].id, 1), idempotency_key="direct-purchase",
+        )
+
+    async with db_session.begin():
+        payment = await db_session.get(PaymentModel, result.payment_id)
+        checkout = replace(
+            paid_checkout(result.order_id, result.payment_id, 3000 if from_cart else 1000),
+            attempt_id=payment.stripe_checkout_attempt_id,
+        )
+        if from_cart:
+            original = (await db_session.scalars(
+                select(CartItemModel).order_by(CartItemModel.book_id)
+            )).all()
+            original[0].quantity = 2
+            recreated_cart_id = original[1].cart_id
+            await db_session.delete(original[1])
+            await db_session.flush()
+            db_session.add(CartItemModel(cart_id=recreated_cart_id, book_id=books[1].id))
+
+    assert await reconcile_usecase(db_session).apply(checkout) == ReconciliationOutcome.PAID
+    if not from_cart:
+        async with db_session.begin():
+            assert (await db_session.scalars(select(PaymentJobModel.kind))).all() == [
+                PaymentJobKind.RECOMMENDATIONS,
+            ]
+            # An old worker may have persisted a cart job even though this is a direct purchase.
+            item_id, xmin = (await db_session.execute(
+                select(CartItemModel.id, cast(literal_column("cart_items.xmin"), Text))
+                .where(CartItemModel.book_id == books[0].id)
+            )).one()
+            db_session.add(PaymentJobModel(
+                order_id=result.order_id,
+                kind=PaymentJobKind.CART,
+                cart_snapshot={str(item_id): xmin},
+            ))
+    await run_payment_jobs(db_session)
+    assert not (await db_session.scalars(select(PaymentJobModel))).all()
+    remaining = dict((await db_session.execute(
+        select(CartItemModel.book_id, CartItemModel.quantity)
+    )).all())
+    if from_cart:
+        assert remaining == {books[0].id: 2, books[1].id: 1}
+    else:
+        assert remaining == {book.id: 1 for book in books}
 
 
 @pytest.mark.asyncio
@@ -554,7 +638,7 @@ async def test_payment_jobs_skip_locked_rows_and_recover_an_expired_lease(engine
         writer.add(order)
         await writer.flush()
         order_id = order.id
-        PaymentJobSQLAlchemyRepository(writer).enqueue(order_id, {"1": "42"})
+        PaymentJobSQLAlchemyRepository(writer).enqueue(order_id, clear_cart=True)
 
     lease = timedelta(minutes=3)
     try:
@@ -586,6 +670,7 @@ async def test_payment_jobs_skip_locked_rows_and_recover_an_expired_lease(engine
             assert await repository.get_claimed(recovered) is not None
     finally:
         async with sessions.begin() as writer:
+            await delete_test_orders(writer, user_id)
             await writer.execute(delete(UserModel).where(UserModel.id == user_id))
 
 
@@ -640,6 +725,7 @@ async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup
             assert sorted(receipts) == (["paid"] if same_event else ["paid", "unchanged"])
     finally:
         async with AsyncSession(engine) as session, session.begin():
+            await delete_test_orders(session, user_id)
             await session.execute(delete(UserModel).where(UserModel.id == user_id))
             await session.execute(delete(BookModel).where(BookModel.id.in_(book_ids)))
             await session.execute(delete(BookCategoryModel).where(BookCategoryModel.id == category_id))

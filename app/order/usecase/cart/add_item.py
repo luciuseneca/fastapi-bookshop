@@ -1,7 +1,6 @@
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.product.exceptions import BookNotFoundERR, BookUnavailableERR
 from app.shared.service.infrastructure.base import is_exists
-from app.order.db.models.cart import CartItemModel, CartModel
 from app.order.db.sqlalchemy.repositories.cart import CartItemSQLAlchemyRepository, CartSQLAlchemyRepository
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
@@ -28,23 +27,5 @@ class AddBookToCart:
             if not book.is_available:
                 raise BookUnavailableERR()
 
-            cart = await self.cart_repository.get_by_customer_id(user_id=user_id)
-
-            if not cart:
-                cart = CartModel(user_id=user_id)
-                cart = await self.cart_repository.save(cart)
-
-            item = await self.cart_item_repository.get_by_cart_and_book_id(
-                cart_id=cart.id,
-                book_id=book_id,
-            )
-
-            if item:
-                item.quantity += 1
-            else:
-                item = CartItemModel(
-                    cart_id=cart.id,
-                    book_id=book_id,
-                    quantity=1,
-                )
-                await self.cart_item_repository.save(item)
+            cart_id = await self.cart_repository.get_or_create_id(user_id)
+            await self.cart_item_repository.increment(cart_id, book_id)

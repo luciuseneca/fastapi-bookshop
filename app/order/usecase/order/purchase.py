@@ -20,7 +20,7 @@ from app.order.db.models.order import (
     PaymentStatusENUM,
 )
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
-from app.order.dto.order.checkout import CheckoutResultDTO, checkout_request_fingerprint
+from app.order.dto.order.checkout import CheckoutItemDTO, CheckoutResultDTO, checkout_request_fingerprint
 from app.order.exceptions.order import (
     BooksBusyERR,
     CheckoutIntentConflictERR,
@@ -72,7 +72,7 @@ class BuyBooks:
         payment_method: PaymentMethodENUM = PaymentMethodENUM.CARD,
         *,
         idempotency_key: str,
-        load_order_data: Callable[[], Awaitable[OrderCreateREQT]] | None = None,
+        load_cart_items: Callable[[], Awaitable[list[CheckoutItemDTO]]] | None = None,
     ) -> CheckoutResultDTO:
         fingerprint = checkout_request_fingerprint(order_data, payment_method)
         async with self._transaction.root():
@@ -91,11 +91,13 @@ class BuyBooks:
                     raise JwtRoleForbiddenERR()
 
                 if order_data is None:
-                    if load_order_data is None:
+                    if load_cart_items is None:
                         raise ValueError("a cart loader is required for cart checkout")
-                    order_data = await load_order_data()
+                    items = await load_cart_items()
+                else:
+                    items = [CheckoutItemDTO(item.book_id, item.quantity) for item in order_data.items]
                 order = await self._reserve(
-                    user, order_data, payment_method, idempotency_key, fingerprint,
+                    user, items, payment_method, idempotency_key, fingerprint,
                 )
             elif order.request_fingerprint != fingerprint:
                 raise CheckoutIntentConflictERR()
@@ -113,12 +115,11 @@ class BuyBooks:
     async def _reserve(
         self,
         user: UserModel,
-        order_data: OrderCreateREQT,
+        items: list[CheckoutItemDTO],
         payment_method: PaymentMethodENUM,
         idempotency_key: str,
         fingerprint: str,
     ) -> OrderModel:
-        items = order_data.items
         if not 1 <= len(items) <= 10:
             raise OrderItemsLimitExceededERR()
 
@@ -177,6 +178,8 @@ class BuyBooks:
                 book_id=book.id,
                 quantity=item.quantity,
                 price=price.unit_price,
+                source_cart_item_id=item.source_cart_item_id,
+                source_cart_item_version=item.source_cart_item_version,
             ))
             line_items.append({
                 "price_data": {

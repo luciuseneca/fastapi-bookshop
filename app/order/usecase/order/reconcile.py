@@ -7,7 +7,6 @@ from sqlalchemy.exc import DBAPIError
 
 from app.order.db.errors import classify_db_error
 from app.order.db.models.order import OrderModel, OrderStatusENUM, PaymentStatusENUM
-from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout, StripeCheckoutWebhook
@@ -68,13 +67,11 @@ class ReconcileOrderCheckout:
         transaction: SQLAlchemyTransaction,
         order_repository: OrderSQLAlchemyRepository,
         book_repository: BookSQLAlchemyREPO,
-        cart_repository: CartSQLAlchemyRepository,
         payment_jobs: PaymentJobSQLAlchemyRepository,
     ):
         self._transaction = transaction
         self._order_repository = order_repository
         self._book_repository = book_repository
-        self._cart_repository = cart_repository
         self._payment_jobs = payment_jobs
 
     async def apply(
@@ -266,9 +263,7 @@ class ReconcileOrderCheckout:
                 books[book_id].quantity -= quantity
 
         order.status = OrderStatusENUM.PAID
-        cart_snapshot = await self._cart_repository.snapshot_purchased_items(
-            user_id=order.user_id,
-            book_ids=[item.book_id for item in order.items],
+        self._payment_jobs.enqueue(
+            order.id, clear_cart=any(item.source_cart_item_id is not None for item in order.items),
         )
-        self._payment_jobs.enqueue(order.id, cart_snapshot)
         return ReconciliationOutcome.PAID

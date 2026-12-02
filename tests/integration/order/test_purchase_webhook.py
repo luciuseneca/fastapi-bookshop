@@ -22,7 +22,6 @@ from app.order.db.models.order import (
     PaymentModel,
     StripeWebhookEventModel,
 )
-from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
@@ -61,12 +60,10 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
     await db_session.commit()
 
     payment_jobs = PaymentJobSQLAlchemyRepository(db_session)
-    cart_repository = CartSQLAlchemyRepository(db_session)
     reconciliation = ReconcileOrderCheckout(
         transaction=SQLAlchemyTransaction(db_session),
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
-        cart_repository=cart_repository,
         payment_jobs=payment_jobs,
     )
     container = make_async_container(

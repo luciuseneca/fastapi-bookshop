@@ -24,6 +24,7 @@ from sqlalchemy.orm import (
 )
 from app.core.db.models.base import Base
 from app.core.db.models.mixins import IDMixin, TimestampMixin
+from app.order.db.models.fulfillment import OPERATOR_REASON_MAX_LENGTH
 from app.product.db.postgres.models.book import BookModel
 from app.support.models import pg_enum
 
@@ -38,20 +39,33 @@ class OrderStatusENUM(str, PyEnum):
 
 class OrderItemModel(Base, IDMixin, TimestampMixin):
     __tablename__ = "order_items"
+    __table_args__ = (
+        CheckConstraint(
+            "(source_cart_item_id IS NULL) = (source_cart_item_version IS NULL)",
+            name="ck_order_items_source_cart",
+        ),
+    )
 
     quantity: Mapped[int] = mapped_column(
         Integer, 
-        CheckConstraint("quantity > 0", name="qty_gt_0"),
+        CheckConstraint("quantity > 0", name="ck_order_items_quantity_positive"),
         default=1, 
     )
     price: Mapped[Decimal] = mapped_column(
         Numeric(10, 2), 
-        CheckConstraint("price >= 0", name="price_ge_0"),
+        CheckConstraint(
+            "price >= 0 AND price <> NUMERIC 'NaN'",
+            name="ck_order_items_price_nonnegative",
+        ),
     )
+
+    # The cart row may be removed independently of the order.
+    source_cart_item_id: Mapped[int | None]
+    source_cart_item_version: Mapped[UUID | None]
 
     # foreign keys
     order_id: Mapped[int] = mapped_column(
-        ForeignKey("orders.id", ondelete="CASCADE"), 
+        ForeignKey("orders.id", ondelete="RESTRICT"),
         index=True, 
     )
     book_id: Mapped[int] = mapped_column(
@@ -88,7 +102,10 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
 
     amount: Mapped[Decimal] = mapped_column(
         Numeric(10, 2), 
-        CheckConstraint("amount >= 0"),
+        CheckConstraint(
+            "amount >= 0 AND amount <> NUMERIC 'NaN'",
+            name="ck_payments_amount_nonnegative",
+        ),
     )
     currency: Mapped[str | None] = mapped_column(String(3))
     method: Mapped[PaymentMethodENUM] = mapped_column(
@@ -132,7 +149,7 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
 
     # foreign keys
     order_id: Mapped[int] = mapped_column(
-        ForeignKey("orders.id", ondelete="CASCADE"), 
+        ForeignKey("orders.id", ondelete="RESTRICT"),
         unique=True,
     )
 
@@ -155,6 +172,13 @@ class StripeWebhookEventModel(Base):
 
 class StripePaymentReviewModel(Base):
     __tablename__ = "stripe_payment_reviews"
+    __table_args__ = (
+        CheckConstraint(
+            "reviewed_reason IS NULL OR "
+            "(reviewed_at IS NOT NULL AND reviewed_by IS NOT NULL AND btrim(reviewed_reason) <> '')",
+            name="ck_stripe_payment_reviews_audit",
+        ),
+    )
 
     event_id: Mapped[str] = mapped_column(ForeignKey("stripe_webhook_events.event_id"), primary_key=True)
     payment_intent_id: Mapped[str | None] = mapped_column(String(255))
@@ -166,7 +190,8 @@ class StripePaymentReviewModel(Base):
     currency: Mapped[str] = mapped_column(String(3))
     event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    reviewed_reason: Mapped[str | None] = mapped_column(String(OPERATOR_REASON_MAX_LENGTH))
 
 
 class AddressModel(Base, IDMixin, TimestampMixin):
@@ -186,7 +211,8 @@ class AddressModel(Base, IDMixin, TimestampMixin):
     # ORM relations
     # Связь с заказами
     orders: Mapped[list["OrderModel"]] = relationship(
-        back_populates="address", 
+        back_populates="address",
+        passive_deletes="all",
         lazy="raise"
     )
 
@@ -207,7 +233,10 @@ class OrderModel(Base, IDMixin, TimestampMixin):
 
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(10, 2), 
-        CheckConstraint("total_amount >= 0"),
+        CheckConstraint(
+            "total_amount >= 0 AND total_amount <> NUMERIC 'NaN'",
+            name="ck_orders_total_amount_nonnegative",
+        ),
     )
     status: Mapped[OrderStatusENUM] = mapped_column(
         pg_enum(OrderStatusENUM, name="order_status_enum"),
@@ -218,7 +247,7 @@ class OrderModel(Base, IDMixin, TimestampMixin):
 
     # foreign keys
     user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey("users.id", ondelete="RESTRICT"),
         index=True,
     )
     address_id: Mapped[Optional[int]] = mapped_column(
@@ -235,12 +264,13 @@ class OrderModel(Base, IDMixin, TimestampMixin):
         lazy="raise",
     )
     items: Mapped[list["OrderItemModel"]] = relationship(
-        back_populates="order", 
-        cascade="all, delete-orphan", 
+        back_populates="order",
+        passive_deletes="all",
         lazy="raise",
     )
     payment: Mapped["PaymentModel"] = relationship(
         back_populates="order",
+        passive_deletes="all",
         lazy="raise",
     )
 

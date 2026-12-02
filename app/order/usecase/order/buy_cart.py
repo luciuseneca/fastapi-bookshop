@@ -1,7 +1,6 @@
-from app.order.api.requests.order.create import OrderCreateREQT, OrderItemREQT
 from app.order.db.models.order import PaymentMethodENUM
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
-from app.order.dto.order.checkout import CheckoutResultDTO
+from app.order.dto.order.checkout import CheckoutItemDTO, CheckoutResultDTO
 from app.order.exceptions.order import CartEmptyERR, OrderItemsLimitExceededERR
 from app.order.usecase.order.purchase import BuyBooks
 
@@ -12,7 +11,7 @@ class BuyCart:
     Покупка книг прямо из корзины пользователя.
     Берёт актуальные позиции корзины и переиспользует основной
     checkout-флоу (BuyBooks): резерв, заказ, платёж, Stripe-сессия.
-    Корзина очищается фоновой задачей после подтверждения оплаты.
+    После оплаты фоновая задача убирает только неизменившиеся позиции.
     """
 
     def __init__(
@@ -34,10 +33,10 @@ class BuyCart:
             user_id=user_id,
             payment_method=payment_method,
             idempotency_key=idempotency_key,
-            load_order_data=lambda: self._get_order_data(user_id),
+            load_cart_items=lambda: self._get_checkout_items(user_id),
         )
 
-    async def _get_order_data(self, user_id: int) -> OrderCreateREQT:
+    async def _get_checkout_items(self, user_id: int) -> list[CheckoutItemDTO]:
         items = await self.cart_repository.get_checkout_items(user_id=user_id)
 
         if not items:
@@ -46,9 +45,4 @@ class BuyCart:
         if len(items) > MAX_CART_ITEMS:
             raise OrderItemsLimitExceededERR()
 
-        return OrderCreateREQT(
-            items=[
-                OrderItemREQT(book_id=book_id, quantity=quantity)
-                for book_id, quantity in items
-            ]
-        )
+        return items

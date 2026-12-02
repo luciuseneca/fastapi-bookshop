@@ -12,11 +12,13 @@ from app.order.db.models.order import (
     OrderItemModel,
     PaymentModel,
     AddressModel,
+    StripePaymentReviewModel,
     StripeWebhookEventModel,
 )
 from app.product.db.postgres.models.exploration_impression import BookExplorationImpressionModel
 from app.product.db.postgres.models.reco_feedback import BookRecommendationDismissalModel
 from app.product.db.postgres.models.reco_impression import BookRecoImpressionModel
+from app.order.db.models.fulfillment import OrderFulfillmentTransitionModel
 from app.order.db.models.payment_job import PaymentJobModel
 from app.order.db.models.wishlist import WishlistModel
 from app.order.db.models.cart import CartModel, CartItemModel

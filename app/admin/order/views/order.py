@@ -1,8 +1,11 @@
 from datetime import datetime
 
+from sqladmin import ModelView, expose
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from sqladmin import ModelView
+from starlette.responses import RedirectResponse
 from app.admin.column_type_formatters import datetime_format
+from app.admin.order.operator import operator_details_context, read_operator_action
 from app.admin.order.filters import (
     OrderStatusFilter,
     PaymentMethodFilter,
@@ -17,6 +20,7 @@ from app.order.db.models.order import (
 )
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.usecase.order.fulfillment import update_fulfillment
+from app.order.usecase.order.operator import InvalidOperatorReason, OperatorActionConflict, OperatorTargetNotFound
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 
 
@@ -26,7 +30,9 @@ class OrderAdmin(ModelView, model=OrderModel):
     icon = "fa-solid fa-box"
     identity = "order"
     can_create = False
+    can_edit = False
     can_delete = False
+    details_template = "sqladmin/order_operator_details.html"
 
     admin_ignored_fields = [
         "items",
@@ -77,20 +83,48 @@ class OrderAdmin(ModelView, model=OrderModel):
         OrderModel.request_fingerprint,
     ]
 
-    form_columns = [OrderModel.status]
-    form_args = {
-        "status": {
-            "description": "Set shipped after dispatch, then delivered after receipt.",
-            "coerce": lambda value: OrderStatusENUM(value).value,
-        },
-    }
-
-    async def update_model(self, request: Request, pk: str, data: dict) -> OrderModel:
-        async with self.session_maker(expire_on_commit=False) as session:
-            return await update_fulfillment(
-                SQLAlchemyTransaction(session), OrderSQLAlchemyRepository(session),
-                int(pk), OrderStatusENUM(data["status"]),
+    async def details_context(self, request: Request) -> dict:
+        async with self.session_maker() as session:
+            history = await OrderSQLAlchemyRepository(session).list_fulfillment_transitions(
+                int(request.path_params["pk"]),
             )
+        return {**operator_details_context(request), "fulfillment_history": history}
+
+    def operator_action(self, request: Request, order: OrderModel) -> tuple[str, str] | None:
+        if order.status == OrderStatusENUM.PAID:
+            action, label = "ship", "Mark shipped"
+        elif order.status == OrderStatusENUM.SHIPPED:
+            action, label = "deliver", "Mark delivered"
+        else:
+            return None
+        return str(request.url_for(f"admin:view-{self.identity}-fulfillment", pk=order.id, action=action)), label
+
+    @expose("/fulfillment/{pk:int}/{action}", methods=["POST"])
+    async def fulfillment(self, request: Request) -> RedirectResponse:
+        order_id = request.path_params["pk"]
+        target = {
+            "ship": OrderStatusENUM.SHIPPED,
+            "deliver": OrderStatusENUM.DELIVERED,
+        }.get(request.path_params["action"])
+        if target is None:
+            raise HTTPException(404)
+
+        author_id, reason = await read_operator_action(request)
+        async with self.session_maker() as session:
+            try:
+                await update_fulfillment(
+                    SQLAlchemyTransaction(session), OrderSQLAlchemyRepository(session), order_id, target,
+                    author_id=author_id, reason=reason,
+                )
+            except InvalidOperatorReason as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except OperatorTargetNotFound as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except OperatorActionConflict as exc:
+                raise HTTPException(409, str(exc)) from exc
+        return RedirectResponse(
+            request.url_for("admin:details", identity=self.identity, pk=order_id), status_code=303,
+        )
 
 
 class OrderItemAdmin(ModelView, model=OrderItemModel):

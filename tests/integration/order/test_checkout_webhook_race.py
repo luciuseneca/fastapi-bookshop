@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.order.api.routers.order import order_router, settings
 from app.order.db.models.order import OrderStatusENUM, PaymentModel, PaymentStatusENUM
 from app.order.db.models.payment_job import PaymentJobKind, PaymentJobModel
-from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout
@@ -48,7 +47,6 @@ async def test_webhook_confirms_checkout_before_create_response_is_saved(engine,
                 transaction=SQLAlchemyTransaction(webhook_session),
                 order_repository=OrderSQLAlchemyRepository(webhook_session),
                 book_repository=BookSQLAlchemyREPO(webhook_session),
-                cart_repository=CartSQLAlchemyRepository(webhook_session),
                 payment_jobs=PaymentJobSQLAlchemyRepository(webhook_session),
             )
             webhook_app = FastAPI()

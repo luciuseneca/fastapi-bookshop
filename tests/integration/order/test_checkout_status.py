@@ -20,7 +20,6 @@ from app.core.error_handlers import register_error_handlers
 from app.order.api.routers.order import order_router
 from app.order.api.routers.pages import order_pages_router
 from app.order.db.models.order import OrderModel, OrderStatusENUM, PaymentMethodENUM, PaymentModel, PaymentStatusENUM
-from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.payment_job import PaymentJobSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout
@@ -172,7 +171,6 @@ async def test_status_distinguishes_waiting_payment_and_released_reservation(db_
         SQLAlchemyTransaction(db_session),
         OrderSQLAlchemyRepository(db_session),
         BookSQLAlchemyREPO(db_session),
-        CartSQLAlchemyRepository(db_session),
         PaymentJobSQLAlchemyRepository(db_session),
     )
     expired = StripeCheckout(
@@ -198,7 +196,6 @@ async def test_complete_unpaid_checkout_is_pending_without_a_resume_link(db_sess
         SQLAlchemyTransaction(db_session),
         OrderSQLAlchemyRepository(db_session),
         BookSQLAlchemyREPO(db_session),
-        CartSQLAlchemyRepository(db_session),
         PaymentJobSQLAlchemyRepository(db_session),
     )
     completed = StripeCheckout(

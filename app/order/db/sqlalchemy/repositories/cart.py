@@ -1,12 +1,14 @@
-from sqlalchemy import Text, cast, delete, literal_column, select, tuple_
+from uuid import UUID
+
+from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+
 from app.order.db.models.cart import CartItemModel, CartModel
+from app.order.dto.order.checkout import CheckoutItemDTO
 from app.product.db.postgres.models.book import BookModel
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
-from sqlalchemy.ext.asyncio import AsyncSession
-
-# PostgreSQL xmin changes whenever a cart row is updated.
-_CART_ITEM_VERSION = cast(literal_column("cart_items.xmin"), Text)
 
 
 class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
@@ -25,16 +27,33 @@ class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
                 .selectinload(CartItemModel.book)
                 .selectinload(BookModel.author)
             )
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
-    async def get_checkout_items(self, user_id: int) -> list[tuple[int, int]]:
+    async def get_or_create_id(self, user_id: int) -> int:
+        stmt = insert(self.model).values(user_id=user_id)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[self.model.user_id],
+            set_={self.model.user_id: stmt.excluded.user_id},
+        ).returning(self.model.id)
+        return (await self.session.execute(stmt)).scalar_one()
+
+    async def get_checkout_items(self, user_id: int) -> list[CheckoutItemDTO]:
         result = await self.session.execute(
-            select(CartItemModel.book_id, CartItemModel.quantity)
+            select(CartItemModel.book_id, CartItemModel.quantity, CartItemModel.id, CartItemModel.version)
             .join(self.model, self.model.id == CartItemModel.cart_id)
             .where(self.model.user_id == user_id)
         )
-        return [(book_id, quantity) for book_id, quantity in result]
+        return [
+            CheckoutItemDTO(
+                book_id=book_id,
+                quantity=quantity,
+                source_cart_item_id=item_id,
+                source_cart_item_version=version,
+            )
+            for book_id, quantity, item_id, version in result
+        ]
 
     async def clear_by_customer_id(self, user_id: int) -> None:
         """Удаляет все позиции из корзины пользователя (саму корзину оставляет)."""
@@ -43,23 +62,27 @@ class CartSQLAlchemyRepository(BaseSQLAlchemyREPO[CartModel]):
             delete(CartItemModel).where(CartItemModel.cart_id.in_(cart_ids))
         )
 
-    async def snapshot_purchased_items(self, user_id: int, book_ids: list[int]) -> dict[str, str]:
-        result = await self.session.execute(
-            select(CartItemModel.id, _CART_ITEM_VERSION)
-            .join(self.model, self.model.id == CartItemModel.cart_id)
-            .where(self.model.user_id == user_id, CartItemModel.book_id.in_(book_ids))
-        )
-        return {str(item_id): version for item_id, version in result}
-
-    async def remove_unchanged_items(self, snapshot: dict[str, str]) -> None:
+    async def remove_unchanged_items(
+        self, user_id: int, snapshot: list[tuple[int, UUID, int, int]],
+    ) -> None:
         if not snapshot:
             return
 
+        # Keep the owner stable while deleting the matching lines.
+        cart_id = (
+            select(self.model.id)
+            .where(self.model.user_id == user_id)
+            .with_for_update(read=True)
+            .scalar_subquery()
+        )
         await self.session.execute(
             delete(CartItemModel)
-            .where(tuple_(CartItemModel.id, _CART_ITEM_VERSION).in_(
-                [(int(item_id), version) for item_id, version in snapshot.items()],
-            ))
+            .where(
+                CartItemModel.cart_id == cart_id,
+                tuple_(
+                    CartItemModel.id, CartItemModel.version, CartItemModel.book_id, CartItemModel.quantity,
+                ).in_(snapshot),
+            )
             .execution_options(synchronize_session=False)
         )
 
@@ -69,6 +92,19 @@ class CartItemSQLAlchemyRepository(BaseSQLAlchemyREPO[CartItemModel]):
         super().__init__(
             session=session,
             model=CartItemModel,
+        )
+
+    async def increment(self, cart_id: int, book_id: int) -> None:
+        await self.session.execute(
+            insert(self.model)
+            .values(cart_id=cart_id, book_id=book_id, quantity=1)
+            .on_conflict_do_update(
+                index_elements=[self.model.cart_id, self.model.book_id],
+                set_={
+                    self.model.quantity: self.model.quantity + 1,
+                    self.model.version: func.gen_random_uuid(),
+                },
+            )
         )
 
     async def get_by_cart_and_book_id(

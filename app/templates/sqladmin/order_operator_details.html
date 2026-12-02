@@ -1,0 +1,38 @@
+{% extends "sqladmin/details.html" %}
+
+{% block details_table %}
+  {{ super() }}
+
+  {% set action = model_view.operator_action(request, model) %}
+  {% if action and operator_csrf_token %}
+  <form method="post" action="{{ action[0] }}" class="p-3">
+    <input type="hidden" name="csrf_token" value="{{ operator_csrf_token }}">
+    <label class="form-label" for="operator-reason">Reason</label>
+    <textarea id="operator-reason" name="reason" class="form-control mb-2"
+              maxlength="{{ operator_reason_max_length }}" rows="2" required></textarea>
+    <button class="btn btn-primary" type="submit">{{ action[1] }}</button>
+  </form>
+  {% endif %}
+
+  {% if fulfillment_history %}
+  <section class="table-responsive p-3">
+    <h3>Fulfillment history</h3>
+    <table class="table">
+      <thead>
+        <tr><th>At</th><th>From</th><th>To</th><th>Operator ID</th><th>Reason</th></tr>
+      </thead>
+      <tbody>
+        {% for transition in fulfillment_history %}
+        <tr>
+          <td>{{ transition.created_at }}</td>
+          <td>{{ transition.from_status }}</td>
+          <td>{{ transition.to_status }}</td>
+          <td>{{ transition.author_id }}</td>
+          <td>{{ transition.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+{% endblock %}

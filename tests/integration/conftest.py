@@ -1,11 +1,17 @@
+from pathlib import Path
+from uuid import uuid4
+
 import pytest
 import pytest_asyncio
+from alembic import command
+from alembic.config import Config
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import (
     create_async_engine,
     AsyncSession,
 )
 from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateSchema, DropSchema
 from app.core.app_factory import create_app
 from app.core.config.base import get_settings
 from app.core.db.models.base import Base
@@ -38,18 +44,55 @@ def app() -> FastAPI:
 # -------------------- Database --------------------
 
 @pytest_asyncio.fixture(scope="session")
-async def engine():
+async def migration_schema(pytestconfig):
+    if not pytestconfig.getoption("--alembic-schema"):
+        yield None
+        return
+
+    schema = f"alembic_test_{uuid4().hex}"
+    admin_engine = create_async_engine(str(settings.test_db.url), poolclass=NullPool)
+    try:
+        async with admin_engine.begin() as conn:
+            await conn.execute(CreateSchema(schema))
+        try:
+            yield schema
+        finally:
+            async with admin_engine.begin() as conn:
+                await conn.execute(DropSchema(schema, cascade=True))
+    finally:
+        await admin_engine.dispose()
+
+
+@pytest_asyncio.fixture(scope="session")
+async def engine(migration_schema):
+    connect_args = {"server_settings": {"search_path": migration_schema}} if migration_schema else {}
     engine = create_async_engine(
         str(settings.test_db.url),
         poolclass=NullPool,
         echo=False,
+        connect_args=connect_args,
     )
-    yield engine
-    await engine.dispose()
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+def upgrade_to_head(connection):
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
+    config.attributes["connection"] = connection
+    command.upgrade(config, "head")
 
 
 @pytest_asyncio.fixture(scope="session")
-async def setup_db(engine):
+async def setup_db(engine, migration_schema):
+    if migration_schema:
+        async with engine.connect() as conn:
+            await conn.run_sync(upgrade_to_head)
+        yield
+        return
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     

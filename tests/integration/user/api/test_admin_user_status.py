@@ -31,6 +31,10 @@ async def test_admin_can_disable_account_but_cannot_change_it_back(
     }
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        delete_path = str(app.url_path_for("admin:delete", identity=UserAdmin.identity))
+        deleted = await client.delete(delete_path, params={"pks": pending_customer_db.id})
+        assert deleted.status_code == status.HTTP_403_FORBIDDEN
+
         edit_page = await client.get(edit_path)
         assert edit_page.status_code == status.HTTP_200_OK
         assert 'selected value="pending_verification"' in edit_page.text

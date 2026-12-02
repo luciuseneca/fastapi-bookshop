@@ -57,7 +57,7 @@ async def test_new_checkout_uses_current_account_even_if_cached(
         assert cached_user.role == UserRoleENUM.CUSTOMER
         cart_loader = AsyncMock(return_value=data)
         with pytest.raises(expected_error) as err:
-            await checkout.buy(customer_id, idempotency_key="new", load_order_data=cart_loader)
+            await checkout.buy(customer_id, idempotency_key="new", load_cart_items=cart_loader)
         assert err.value.code == 403
         cart_loader.assert_not_awaited()
 
