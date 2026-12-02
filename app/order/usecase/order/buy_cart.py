@@ -38,17 +38,17 @@ class BuyCart:
         )
 
     async def _get_order_data(self, user_id: int) -> OrderCreateREQT:
-        cart = await self.cart_repository.get_by_customer_id(user_id=user_id)
+        items = await self.cart_repository.get_checkout_items(user_id=user_id)
 
-        if cart is None or not cart.items:
+        if not items:
             raise CartEmptyERR()
 
-        if len(cart.items) > MAX_CART_ITEMS:
+        if len(items) > MAX_CART_ITEMS:
             raise OrderItemsLimitExceededERR()
 
         return OrderCreateREQT(
             items=[
-                OrderItemREQT(book_id=item.book_id, quantity=item.quantity)
-                for item in cart.items
+                OrderItemREQT(book_id=book_id, quantity=quantity)
+                for book_id, quantity in items
             ]
         )

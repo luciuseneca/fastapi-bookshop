@@ -47,7 +47,9 @@ class ReconcileOrderCheckout:
             return ReconciliationOutcome.UNCHANGED
 
         async with self._transaction:
-            order = await self._order_repository.get_by_id_with_items(checkout.order_id, for_update=True)
+            order = await self._order_repository.get_by_id_with_items(
+                checkout.order_id, for_update=True, load_books=checkout.succeeded,
+            )
             if order is None or order.payment is None or order.payment.id != checkout.payment_id:
                 return ReconciliationOutcome.UNCHANGED
 

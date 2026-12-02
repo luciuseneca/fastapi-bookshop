@@ -23,10 +23,11 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
             model=OrderModel,
         )
 
-    def _detail_query(self, *, for_update: bool = False):
-        stmt = select(self.model).options(
-            selectinload(self.model.items).joinedload(OrderItemModel.book),
-        )
+    def _detail_query(self, *, for_update: bool = False, load_books: bool = True):
+        items = selectinload(self.model.items)
+        if load_books:
+            items = items.joinedload(OrderItemModel.book)
+        stmt = select(self.model).options(items)
         if for_update:
             # Платёж читается отдельным запросом после получения блокировки заказа.
             return (
@@ -41,8 +42,9 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         order_id: int,
         *,
         for_update: bool = False,
+        load_books: bool = True,
     ) -> Optional[OrderModel]:
-        stmt = self._detail_query(for_update=for_update).where(self.model.id == order_id)
+        stmt = self._detail_query(for_update=for_update, load_books=load_books).where(self.model.id == order_id)
         result = await self.session.execute(stmt)
         return result.unique().scalar_one_or_none()
 

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 import stripe
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -16,19 +17,29 @@ from app.core.error_handlers import register_error_handlers
 from app.order.api.requests.order.create import OrderCreateREQT, OrderItemREQT
 from app.order.api.routers.order import order_router
 from app.order.db.models.cart import CartItemModel, CartModel
-from app.order.db.models.order import OrderItemModel, OrderModel, OrderStatusENUM, PaymentModel
+from app.order.db.models.order import (
+    OrderItemModel,
+    OrderModel,
+    OrderStatusENUM,
+    PaymentModel,
+    PaymentStatusENUM,
+)
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
-from app.order.exceptions.order import CheckoutIntentConflictERR
+from app.order.dto.order.stripe_checkout import StripeCheckout
+from app.order.exceptions.order import CheckoutIntentConflictERR, OrderBookNotAvailableERR
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.order.usecase.order.buy_cart import BuyCart
 from app.order.usecase.order.purchase import BuyBooks
+from app.order.usecase.order.reconcile import ReconcileOrderCheckout, ReconciliationOutcome
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.user.api.dependencies import auth_customer
 from app.user.db.postgres.models import UserModel
 from app.user.db.postgres.repositories.sqlalchemy import CustomerSQLAlchemyREPO
+from app.user.db.postgres.repositories.sqlalchemy.customer_event import CustomerEventSQLAlchemyREPO
+from app.user.services.infrastructure.customer.reco_profile_refresh import CustomerRecoProfileRefresh
 
 
 async def add_shop(session):
@@ -42,6 +53,24 @@ async def add_shop(session):
     session.add_all([customer, book])
     await session.flush()
     return customer, book
+
+
+@pytest_asyncio.fixture
+async def committed_shop(engine, setup_db):
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        customer, book = await add_shop(session)
+        customer_id, book_id = customer.id, book.id
+        author_id, category_id = book.author_id, book.category_id
+        await session.commit()
+
+    try:
+        yield customer_id, book_id
+    finally:
+        async with AsyncSession(engine) as session, session.begin():
+            await session.execute(delete(UserModel).where(UserModel.id == customer_id))
+            await session.execute(delete(BookModel).where(BookModel.id == book_id))
+            await session.execute(delete(BookCategoryModel).where(BookCategoryModel.id == category_id))
+            await session.execute(delete(AuthorModel).where(AuthorModel.id == author_id))
 
 
 def buy_books(session):
@@ -143,7 +172,81 @@ async def test_checkout_http_requires_a_key_and_returns_the_original_order(db_se
 
 
 @pytest.mark.asyncio
-async def test_parallel_retries_make_one_order_and_allow_a_new_intent(engine, setup_db, monkeypatch):
+@pytest.mark.parametrize("quantity, is_available", [(4, True), (1, True), (4, False)])
+async def test_cart_checkout_uses_book_state_at_lock(engine, committed_shop, monkeypatch, quantity, is_available):
+    customer_id, book_id = committed_shop
+    create = AsyncMock(return_value=None)
+    monkeypatch.setattr(StripeCheckoutGateway, "create", create)
+
+    async with AsyncSession(engine, expire_on_commit=False, autoflush=False) as session:
+        session.add(CartModel(user_id=customer_id, items=[CartItemModel(book_id=book_id, quantity=2)]))
+        await session.commit()
+        cached_book = await session.get(BookModel, book_id)
+
+        async with AsyncSession(engine) as concurrent_session, concurrent_session.begin():
+            book = await concurrent_session.get(BookModel, book_id)
+            book.quantity = quantity
+            book.is_available = is_available
+            book.price = Decimal("25.00")
+            book.discount_percent = 20
+
+        assert cached_book.quantity == 10
+        checkout = BuyCart(CartSQLAlchemyRepository(session), buy_books(session))
+        if quantity >= 2 and is_available:
+            result = await checkout.buy(customer_id, idempotency_key="cart-fresh-stock")
+            order = await session.get(OrderModel, result.order_id)
+            assert order.total_amount == Decimal("40.00")
+            assert create.await_args.args[1]["line_items"][0]["price_data"]["unit_amount"] == 2000
+            quantity -= 2
+        else:
+            with pytest.raises(OrderBookNotAvailableERR):
+                await checkout.buy(customer_id, idempotency_key="cart-fresh-stock")
+            assert await session.scalar(select(OrderModel.id).where(OrderModel.user_id == customer_id)) is None
+            create.assert_not_awaited()
+
+    async with AsyncSession(engine) as session:
+        assert (await session.get(BookModel, book_id)).quantity == quantity
+
+
+@pytest.mark.asyncio
+async def test_expired_checkout_restores_stock_after_concurrent_commit(engine, committed_shop, monkeypatch):
+    customer_id, book_id = committed_shop
+    monkeypatch.setattr(StripeCheckoutGateway, "create", AsyncMock(return_value=None))
+
+    async with AsyncSession(engine, expire_on_commit=False, autoflush=False) as session:
+        order = await buy_books(session).buy(
+            customer_id, create_order_data(book_id, 2), idempotency_key="expired-stock",
+        )
+        cached_book = await session.get(BookModel, book_id)
+        payment = await session.get(PaymentModel, order.payment_id)
+        checkout = StripeCheckout(
+            session_id="cs_expired_stock", order_id=order.order_id, payment_id=payment.id,
+            status="expired", payment_status="unpaid", amount_total=2998, currency=payment.currency,
+        )
+
+        async with AsyncSession(engine) as concurrent_session, concurrent_session.begin():
+            book = await concurrent_session.get(BookModel, book_id)
+            book.quantity -= 3
+
+        assert cached_book.quantity == 8
+        reconcile = ReconcileOrderCheckout(
+            transaction=SQLAlchemyTransaction(session),
+            order_repository=OrderSQLAlchemyRepository(session),
+            book_repository=BookSQLAlchemyREPO(session),
+            cart_repository=CartSQLAlchemyRepository(session),
+            event_repository=CustomerEventSQLAlchemyREPO(session),
+            profile_refresh=AsyncMock(spec=CustomerRecoProfileRefresh),
+        )
+        assert await reconcile.apply(checkout) == ReconciliationOutcome.CANCELED
+        assert await reconcile.apply(checkout) == ReconciliationOutcome.UNCHANGED
+        assert payment.status == PaymentStatusENUM.FAILED
+
+    async with AsyncSession(engine) as session:
+        assert (await session.get(BookModel, book_id)).quantity == 7
+
+
+@pytest.mark.asyncio
+async def test_parallel_retries_make_one_order_and_allow_a_new_intent(engine, committed_shop, monkeypatch):
     def create_session(idempotency_key, **kwargs):
         return SimpleNamespace(
             id=f"cs_{idempotency_key}",
@@ -152,12 +255,7 @@ async def test_parallel_retries_make_one_order_and_allow_a_new_intent(engine, se
 
     create = AsyncMock(side_effect=create_session)
     monkeypatch.setattr(stripe.checkout.Session, "create_async", create)
-    async with AsyncSession(engine, expire_on_commit=False) as session:
-        customer, book = await add_shop(session)
-        customer_id, book_id = customer.id, book.id
-        author_id, category_id = book.author_id, book.category_id
-        await session.commit()
-
+    customer_id, book_id = committed_shop
     start = asyncio.Barrier(2)
     order_data = create_order_data(book_id, 2)
 
@@ -166,26 +264,19 @@ async def test_parallel_retries_make_one_order_and_allow_a_new_intent(engine, se
             await start.wait()
             return await buy_books(session).buy(customer_id, order_data, idempotency_key="same")
 
-    try:
-        first, replay = await asyncio.wait_for(asyncio.gather(checkout(), checkout()), timeout=5)
-        assert first == replay
-        assert {call.kwargs["idempotency_key"] for call in create.call_args_list} == {
-            f"bookshop_checkout_{first.payment_id}",
-        }
+    first, replay = await asyncio.wait_for(asyncio.gather(checkout(), checkout()), timeout=5)
+    assert first == replay
+    assert {call.kwargs["idempotency_key"] for call in create.call_args_list} == {
+        f"bookshop_checkout_{first.payment_id}",
+    }
 
-        async with AsyncSession(engine, expire_on_commit=False) as session:
-            buy = buy_books(session)
-            with pytest.raises(CheckoutIntentConflictERR):
-                await buy.buy(customer_id, create_order_data(book_id, 3), idempotency_key="same")
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        buy = buy_books(session)
+        with pytest.raises(CheckoutIntentConflictERR):
+            await buy.buy(customer_id, create_order_data(book_id, 3), idempotency_key="same")
 
-            second = await buy.buy(customer_id, order_data, idempotency_key="new-intent")
-            assert second.order_id != first.order_id
-            orders = await session.scalars(select(OrderModel.id).where(OrderModel.user_id == customer_id))
-            assert set(orders) == {first.order_id, second.order_id}
-            assert (await session.get(BookModel, book_id)).quantity == 6
-    finally:
-        async with AsyncSession(engine) as session, session.begin():
-            await session.execute(delete(UserModel).where(UserModel.id == customer_id))
-            await session.execute(delete(BookModel).where(BookModel.id == book_id))
-            await session.execute(delete(BookCategoryModel).where(BookCategoryModel.id == category_id))
-            await session.execute(delete(AuthorModel).where(AuthorModel.id == author_id))
+        second = await buy.buy(customer_id, order_data, idempotency_key="new-intent")
+        assert second.order_id != first.order_id
+        orders = await session.scalars(select(OrderModel.id).where(OrderModel.user_id == customer_id))
+        assert set(orders) == {first.order_id, second.order_id}
+        assert (await session.get(BookModel, book_id)).quantity == 6
