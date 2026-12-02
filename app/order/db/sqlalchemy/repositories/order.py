@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Optional
 
-from sqlalchemy import BigInteger, func, literal, select
+from sqlalchemy import BigInteger, and_, false, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -11,6 +12,8 @@ from app.order.db.models.order import (
     OrderModel,
     OrderStatusENUM,
     PaymentModel,
+    PaymentStatusENUM,
+    StripeWebhookEventModel,
 )
 from app.order.dto.order.stripe_checkout import CheckoutReconciliationCandidate
 from app.shared.db.postgres.repositories.sqlalchemy.repository import BaseSQLAlchemyREPO
@@ -65,11 +68,64 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         result = await self.session.execute(stmt)
         return result.unique().scalar_one_or_none()
 
+    async def claim_stripe_event(
+        self, event_id: str, event_type: str, session_id: str | None,
+    ) -> StripeWebhookEventModel | None:
+        stmt = (
+            insert(StripeWebhookEventModel)
+            .values(event_id=event_id, event_type=event_type, session_id=session_id)
+            .on_conflict_do_nothing(index_elements=[StripeWebhookEventModel.event_id])
+            .returning(StripeWebhookEventModel)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def get_stripe_binding_conflict(
+        self, payment_id: int, session_id: str, payment_intent_id: str | None,
+    ) -> str | None:
+        stmt = select(PaymentModel.transaction_id).where(
+            PaymentModel.id != payment_id,
+            or_(
+                PaymentModel.transaction_id == session_id,
+                PaymentModel.payment_intent_id == payment_intent_id if payment_intent_id is not None else false(),
+            ),
+        ).limit(1)
+        match = (await self.session.execute(stmt)).first()
+        if match is None:
+            return None
+        return "session_already_linked" if match.transaction_id == session_id else "payment_intent_already_linked"
+
+    async def get_checkout_retry_ids(self, now: datetime, after_id: int, limit: int = 100) -> list[int]:
+        cutoff = now - timedelta(seconds=10)
+        started = PaymentModel.stripe_checkout_started_at
+        expires_at = PaymentModel.stripe_checkout_request["expires_at"].as_integer()
+        stmt = (
+            select(self.model.id)
+            .join(PaymentModel, PaymentModel.order_id == self.model.id)
+            .where(
+                self.model.status == OrderStatusENUM.PENDING,
+                self.model.created_at < cutoff,
+                self.model.id > after_id,
+                PaymentModel.status == PaymentStatusENUM.PENDING,
+                PaymentModel.transaction_id.is_(None),
+                PaymentModel.stripe_checkout_request.is_not(None),
+                or_(
+                    PaymentModel.stripe_checkout_rejected_at.is_not(None),
+                    and_(started.is_(None), PaymentModel.stripe_checkout_attempt_id.is_not(None)),
+                    and_(or_(started.is_(None), started < cutoff), expires_at > int(now.timestamp())),
+                ),
+            )
+            .order_by(self.model.id)
+            .limit(limit)
+        )
+        return list((await self.session.scalars(stmt)).all())
+
     async def get_checkout_reconciliation_candidates(
         self,
         cutoff: datetime,
         after_id: int,
         limit: int = 100,
+        *,
+        unresolved_cutoff: datetime | None = None,
     ) -> list[CheckoutReconciliationCandidate]:
         stmt = (
             select(
@@ -78,12 +134,17 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
                 PaymentModel.transaction_id,
                 self.model.created_at,
                 PaymentModel.stripe_checkout_request["expires_at"].as_integer(),
+                PaymentModel.stripe_checkout_attempt_id,
             )
             .join(PaymentModel, PaymentModel.order_id == self.model.id)
             .where(
                 self.model.status == OrderStatusENUM.PENDING,
-                self.model.created_at < cutoff,
+                or_(
+                    self.model.created_at < cutoff,
+                    and_(PaymentModel.transaction_id.is_(None), self.model.created_at < (unresolved_cutoff or cutoff)),
+                ),
                 self.model.id > after_id,
+                PaymentModel.stripe_checkout_rejected_at.is_(None),
             )
             .order_by(self.model.id)
             .limit(limit)

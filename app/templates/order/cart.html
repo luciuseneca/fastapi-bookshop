@@ -212,7 +212,7 @@
             if (result.checkout_url) {
                 location.href = result.checkout_url;
             } else if (result.order_status === "pending" && result.payment_status === "pending") {
-                toast("Проверяем состояние оплаты. Повторите оформление через несколько секунд.");
+                toast(`Заказ №${result.order_id} обрабатывается. Нажмите «Продолжить оформление» чуть позже.`);
             } else {
                 saveCheckoutIntent(null);
                 if (["paid", "shipped", "delivered"].includes(result.order_status)) {

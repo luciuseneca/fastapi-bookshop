@@ -12,6 +12,7 @@ from app.order.db.models.order import (
     OrderItemModel,
     PaymentModel,
     AddressModel,
+    StripeWebhookEventModel,
 )
 from app.product.db.postgres.models.exploration_impression import BookExplorationImpressionModel
 from app.product.db.postgres.models.reco_feedback import BookRecommendationDismissalModel

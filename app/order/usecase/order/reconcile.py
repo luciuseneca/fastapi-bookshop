@@ -1,13 +1,12 @@
 import logging
-from collections import Counter
 from datetime import datetime, timezone
 from enum import StrEnum
 
 from app.order.db.models.order import OrderModel, OrderStatusENUM, PaymentStatusENUM
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
-from app.order.dto.order.stripe_checkout import StripeCheckout
-from app.product.db.postgres.models.book import BookModel
+from app.order.dto.order.stripe_checkout import StripeCheckout, StripeCheckoutWebhook
+from app.order.usecase.order.checkout_stock import cancel_checkout_reservation, lock_order_books
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.pricing import to_minor_units
@@ -23,6 +22,34 @@ class ReconciliationOutcome(StrEnum):
     PAID = "paid"
     CANCELED = "canceled"
     REFUND_REQUIRED = "refund_required"
+
+
+def checkout_mismatch_reason(
+    order: OrderModel, checkout: StripeCheckout, *, allow_legacy_discovery: bool = False,
+) -> str | None:
+    if order.id != checkout.order_id:
+        return "order_mismatch"
+    payment = order.payment
+    if payment is None or payment.id != checkout.payment_id:
+        return "payment_mismatch"
+    if checkout.mode != "payment":
+        return "mode_mismatch"
+    if payment.transaction_id not in (None, checkout.session_id):
+        return "session_mismatch"
+    if checkout.attempt_id != payment.stripe_checkout_attempt_id:
+        return "attempt_mismatch"
+    if payment.transaction_id is None and payment.stripe_checkout_attempt_id is None:
+        # A legacy attempt lacks a nonce. Only a Stripe API lookup can bind its unknown session.
+        request = payment.stripe_checkout_request or {}
+        if not allow_legacy_discovery or request.get("metadata") != {
+            "order_id": str(order.id), "payment_id": str(payment.id),
+        }:
+            return "unbound_legacy_session"
+    if checkout.currency != (payment.currency or "USD"):
+        return "currency_mismatch"
+    if checkout.amount_total != to_minor_units(payment.amount):
+        return "amount_mismatch"
+    return None
 
 
 class ReconcileOrderCheckout:
@@ -42,68 +69,89 @@ class ReconcileOrderCheckout:
         self._event_repository = event_repository
         self._profile_refresh = profile_refresh
 
-    async def apply(self, checkout: StripeCheckout) -> ReconciliationOutcome:
-        if not (checkout.succeeded or checkout.expired):
-            return ReconciliationOutcome.UNCHANGED
+    async def apply(
+        self, checkout: StripeCheckout, *, allow_legacy_discovery: bool = False,
+    ) -> ReconciliationOutcome:
+        return await self._process(checkout, allow_legacy_discovery=allow_legacy_discovery)
 
+    async def process_webhook(self, webhook: StripeCheckoutWebhook) -> ReconciliationOutcome:
+        return await self._process(webhook.checkout, webhook=webhook)
+
+    async def _process(
+        self,
+        checkout: StripeCheckout | None,
+        *,
+        allow_legacy_discovery: bool = False,
+        webhook: StripeCheckoutWebhook | None = None,
+    ) -> ReconciliationOutcome:
+        entry = None
+        reason = None
+        user_id = None
+        outcome = ReconciliationOutcome.UNCHANGED
         async with self._transaction:
-            order = await self._order_repository.get_by_id_with_items(
-                checkout.order_id, for_update=True, load_books=checkout.succeeded,
-            )
-            if order is None or order.payment is None or order.payment.id != checkout.payment_id:
-                return ReconciliationOutcome.UNCHANGED
+            if webhook is not None:
+                # The receipt and any business changes commit together. A delivery can be retried after rollback.
+                entry = await self._order_repository.claim_stripe_event(
+                    webhook.event_id, webhook.event_type, webhook.session_id,
+                )
+                if entry is None:
+                    return ReconciliationOutcome.UNCHANGED
+                reason = webhook.rejection_reason
 
-            payment = order.payment
-            if (
-                payment.transaction_id not in (None, checkout.session_id)
-                or checkout.currency is None
-                or payment.currency not in (None, checkout.currency)
-                or checkout.amount_total != to_minor_units(payment.amount)
-            ):
-                logger.warning("Stripe checkout does not match local order %d", order.id)
-                return ReconciliationOutcome.UNCHANGED
+            if checkout is not None:
+                order = await self._order_repository.get_by_id_with_items(
+                    checkout.order_id, for_update=True, load_books=checkout.succeeded,
+                )
+                if order is None:
+                    reason = "unknown_order"
+                else:
+                    reason = checkout_mismatch_reason(
+                        order, checkout, allow_legacy_discovery=allow_legacy_discovery,
+                    )
+                    if reason is None:
+                        reason = await self._order_repository.get_stripe_binding_conflict(
+                            order.payment.id, checkout.session_id, checkout.payment_intent_id,
+                        )
+                    if reason is None:
+                        user_id = order.user_id
+                        outcome = await self._transition(order, checkout)
 
-            if payment.status == PaymentStatusENUM.SUCCESS:
-                return ReconciliationOutcome.UNCHANGED
-            if order.status != OrderStatusENUM.PENDING and not (
-                checkout.succeeded and order.status == OrderStatusENUM.CANCELED
-            ):
-                return ReconciliationOutcome.UNCHANGED
+            if entry is not None:
+                entry.outcome = reason or outcome.value
 
-            # A signed notification may arrive before checkout creation saves the session ID.
-            payment.transaction_id = checkout.session_id
-            payment.currency = checkout.currency
-            payment.stripe_checkout_request = None
-            payment.stripe_checkout_url = None
-
-            if checkout.expired:
-                await self._cancel(order)
-                return ReconciliationOutcome.CANCELED
-
-            outcome = await self._confirm(order, checkout)
-            user_id = order.user_id
-
-        if outcome == ReconciliationOutcome.PAID:
+        if reason is not None and webhook is None:
+            logger.warning("Stripe checkout reconciliation rejected (%s)", reason)
+        if outcome == ReconciliationOutcome.PAID and user_id is not None:
             await self._profile_refresh.after_events_saved(user_id)
         elif outcome == ReconciliationOutcome.REFUND_REQUIRED:
             logger.warning("Order %d requires a refund after late payment", checkout.order_id)
         return outcome
 
-    async def _lock_books(self, order: OrderModel) -> tuple[Counter[int], dict[int, BookModel]]:
-        quantities: Counter[int] = Counter()
-        for item in order.items:
-            quantities[item.book_id] += item.quantity
+    async def _transition(self, order: OrderModel, checkout: StripeCheckout) -> ReconciliationOutcome:
+        payment = order.payment
+        if payment.status == PaymentStatusENUM.SUCCESS:
+            return ReconciliationOutcome.UNCHANGED
+        if order.status != OrderStatusENUM.PENDING and not (
+            checkout.succeeded and order.status == OrderStatusENUM.CANCELED
+        ):
+            return ReconciliationOutcome.UNCHANGED
 
-        books = await self._book_repository.get_list_by_ids_for_update(sorted(quantities), nowait=False)
-        return quantities, {book.id: book for book in books}
+        if not (checkout.succeeded or checkout.expired):
+            if checkout.status == "open" and checkout.payment_status == "unpaid" and checkout.url:
+                payment.transaction_id = checkout.session_id
+                payment.stripe_checkout_request = None
+                payment.stripe_checkout_url = checkout.url
+            return ReconciliationOutcome.UNCHANGED
 
-    async def _cancel(self, order: OrderModel) -> None:
-        quantities, books = await self._lock_books(order)
-        for book_id, quantity in quantities.items():
-            books[book_id].quantity += quantity
-
-        order.status = OrderStatusENUM.CANCELED
-        order.payment.status = PaymentStatusENUM.FAILED
+        # A signed notification may arrive before checkout creation saves the session ID.
+        payment.transaction_id = checkout.session_id
+        payment.currency = checkout.currency
+        payment.stripe_checkout_request = None
+        payment.stripe_checkout_url = None
+        if checkout.expired:
+            await cancel_checkout_reservation(order, self._book_repository)
+            return ReconciliationOutcome.CANCELED
+        return await self._confirm(order, checkout)
 
     async def _confirm(self, order: OrderModel, checkout: StripeCheckout) -> ReconciliationOutcome:
         payment = order.payment
@@ -112,7 +160,7 @@ class ReconcileOrderCheckout:
         payment.paid_at = checkout.paid_at or datetime.now(timezone.utc)
 
         if order.status == OrderStatusENUM.CANCELED:
-            quantities, books = await self._lock_books(order)
+            quantities, books = await lock_order_books(order, self._book_repository)
             if len(books) != len(quantities) or any(
                 not book.is_available or book.quantity < quantities[book.id] for book in books.values()
             ):

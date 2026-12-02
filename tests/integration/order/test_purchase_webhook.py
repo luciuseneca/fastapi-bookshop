@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from dishka import Provider, Scope, from_context, make_async_container
@@ -20,6 +21,7 @@ from app.order.db.models.order import (
     OrderStatusENUM,
     PaymentMethodENUM,
     PaymentModel,
+    StripeWebhookEventModel,
 )
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
@@ -52,16 +54,20 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
     )
     item = OrderItemModel(book=book, price=price, quantity=3)
     order = OrderModel(user=customer, total_amount=price * item.quantity, items=[item])
-    payment = PaymentModel(order=order, amount=order.total_amount, method=PaymentMethodENUM.CARD)
+    payment = PaymentModel(
+        order=order, amount=order.total_amount, method=PaymentMethodENUM.CARD,
+        currency="USD", stripe_checkout_attempt_id=str(uuid4()),
+    )
     db_session.add(payment)
     await db_session.flush()
 
     refresh = AsyncMock(spec=CustomerRecoProfileRefresh)
+    cart_repository = CartSQLAlchemyRepository(db_session)
     reconciliation = ReconcileOrderCheckout(
         transaction=SQLAlchemyTransaction(db_session),
         order_repository=OrderSQLAlchemyRepository(db_session),
         book_repository=BookSQLAlchemyREPO(db_session),
-        cart_repository=CartSQLAlchemyRepository(db_session),
+        cart_repository=cart_repository,
         event_repository=CustomerEventSQLAlchemyREPO(db_session),
         profile_refresh=refresh,
     )
@@ -75,28 +81,36 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
     webhook_secret = secrets.token_hex(32)
     monkeypatch.setattr(settings.stripe, "webhook_secret", webhook_secret)
     event_time = int(time.time()) - 86_400
+    metadata = {
+        "order_id": str(order.id), "payment_id": str(payment.id),
+        "checkout_attempt_id": payment.stripe_checkout_attempt_id,
+    }
+    user_id, item_id = customer.id, item.id
 
     def signed_event(
+        event_id: str,
         payment_status: str,
         *,
         event_type: str = "checkout.session.completed",
         session_status: str = "complete",
-        session_id: str = "cs_purchase_webhook_test",
+        **session_overrides,
     ) -> tuple[bytes, dict[str, str]]:
         body = json.dumps({
             "object": "event",
+            "id": event_id,
             "type": event_type,
             "created": event_time,
             "data": {"object": {
                 "object": "checkout.session",
-                "id": session_id,
+                "id": "cs_purchase_webhook_test",
                 "mode": "payment",
                 "status": session_status,
                 "amount_total": 3000,
                 "currency": "usd",
                 "payment_status": payment_status,
                 "payment_intent": "pi_purchase_webhook_test",
-                "metadata": {"order_id": str(order.id), "payment_id": str(payment.id)},
+                "metadata": metadata,
+                **session_overrides,
             }},
         }).encode()
         delivered_at = str(int(time.time()))
@@ -104,16 +118,47 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
         return body, {"stripe-signature": f"t={delivered_at},v1={digest.hex()}"}
 
     try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            body, headers = signed_event("unpaid")
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            body, headers = signed_event("evt_unpaid", "unpaid")
             response = await client.post("/orders/webhook", content=body, headers=headers)
             assert response.status_code == 200
             assert order.status == OrderStatusENUM.PENDING
 
-            body, headers = signed_event("paid")
+            failures = {
+                "evt_bad_metadata": ({"metadata": None}, "invalid_order_metadata"),
+                "evt_out_of_range": ({"metadata": {**metadata, "order_id": "2147483648"}}, "invalid_order_metadata"),
+                "evt_unknown_order": ({"metadata": {**metadata, "order_id": "2147483647"}}, "unknown_order"),
+                "evt_bad_payment": ({"metadata": {**metadata, "payment_id": "2147483647"}}, "payment_mismatch"),
+                "evt_bad_attempt": ({"metadata": {**metadata, "checkout_attempt_id": "another-attempt"}}, "attempt_mismatch"),
+                "evt_bad_amount": ({"amount_total": 2999}, "amount_mismatch"),
+                "evt_bad_currency": ({"currency": "eur"}, "currency_mismatch"),
+                "evt_bad_mode": ({"mode": "subscription"}, "mode_mismatch"),
+            }
+            for event_id, (fields, reason) in failures.items():
+                invalid_body, valid_headers = signed_event(event_id, "paid", **fields)
+                response = await client.post("/orders/webhook", content=invalid_body, headers=valid_headers)
+                assert response.status_code == 200
+                assert (await db_session.get(StripeWebhookEventModel, event_id)).outcome == reason
+                assert order.status == OrderStatusENUM.PENDING
+
+            body, headers = signed_event("evt_paid", "paid")
             invalid_headers = {"stripe-signature": f"t={int(time.time())},v1=invalid"}
             response = await client.post("/orders/webhook", content=body, headers=invalid_headers)
             assert response.status_code == 400
+            assert order.status == OrderStatusENUM.PENDING
+            assert await db_session.get(StripeWebhookEventModel, "evt_paid") is None
+
+            with monkeypatch.context() as faults:
+                faults.setattr(cart_repository, "remove_items_by_customer_and_books", AsyncMock(
+                    side_effect=RuntimeError("simulated database failure"),
+                ))
+                response = await client.post("/orders/webhook", content=body, headers=headers)
+                assert response.status_code == 500
+            assert await db_session.scalar(select(StripeWebhookEventModel.event_id).where(
+                StripeWebhookEventModel.event_id == "evt_paid",
+            )) is None
+            await db_session.refresh(order)
             assert order.status == OrderStatusENUM.PENDING
 
             for _ in range(2):
@@ -121,13 +166,16 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
                 assert response.status_code == 200
 
             body, headers = signed_event(
-                "unpaid", event_type="checkout.session.expired", session_status="expired",
+                "evt_other_session", "unpaid", event_type="checkout.session.expired",
+                session_status="expired", id="cs_other_checkout",
             )
             response = await client.post("/orders/webhook", content=body, headers=headers)
             assert response.status_code == 200
+            assert (await db_session.get(StripeWebhookEventModel, "evt_other_session")).outcome == "session_mismatch"
+            assert (await db_session.get(StripeWebhookEventModel, "evt_paid")).outcome == "paid"
 
         events = await db_session.scalars(select(CustomerEventModel).where(
-            CustomerEventModel.user_id == customer.id,
+            CustomerEventModel.user_id == user_id,
             CustomerEventModel.event_type == CustomerEventENUM.PURCHASE,
         ))
         event = events.one()
@@ -136,7 +184,7 @@ async def test_stripe_webhook_records_only_confirmed_purchases(db_session, monke
         assert payment.payment_intent_id == "pi_purchase_webhook_test"
         assert payment.transaction_id == "cs_purchase_webhook_test"
         assert payment.currency == "USD"
-        assert event.metada["order_item_id"] == item.id
-        refresh.after_events_saved.assert_awaited_once_with(customer.id)
+        assert event.metada["order_item_id"] == item_id
+        refresh.after_events_saved.assert_awaited_once_with(user_id)
     finally:
         await container.close()

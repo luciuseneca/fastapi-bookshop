@@ -1,8 +1,13 @@
+from collections.abc import AsyncIterator
+
 from dishka import Provider, Scope, provide
 from app.core.config.base import Settings
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
+from app.order.usecase.order.buy_cart import BuyCart
+from app.order.usecase.order.create_checkout import CreateOrderCheckout
+from app.order.usecase.order.purchase import BuyBooks
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout
 
 
@@ -12,7 +17,14 @@ class OrderProvider(Provider):
     order_repository = provide(OrderSQLAlchemyRepository)
     cart_repository = provide(CartSQLAlchemyRepository)
     reconciliation = provide(ReconcileOrderCheckout)
+    create_checkout = provide(CreateOrderCheckout)
+    buy_books = provide(BuyBooks)
+    buy_cart = provide(BuyCart)
 
     @provide(scope=Scope.APP)
-    def stripe_checkout_gateway(self, settings: Settings) -> StripeCheckoutGateway:
-        return StripeCheckoutGateway(settings.stripe.secret_key)
+    async def stripe_checkout_gateway(self, settings: Settings) -> AsyncIterator[StripeCheckoutGateway]:
+        gateway = StripeCheckoutGateway(settings.stripe.secret_key)
+        try:
+            yield gateway
+        finally:
+            await gateway.close()

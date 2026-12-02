@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -22,10 +23,11 @@ from app.order.db.models.order import (
     PaymentMethodENUM,
     PaymentModel,
     PaymentStatusENUM,
+    StripeWebhookEventModel,
 )
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
-from app.order.dto.order.stripe_checkout import StripeCheckout
+from app.order.dto.order.stripe_checkout import StripeCheckout, StripeCheckoutWebhook
 from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
 from app.order.service.infrastructure.taskiq.tasks.order import cancel_expired
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout, ReconciliationOutcome
@@ -113,6 +115,7 @@ async def test_payment_saves_one_event_per_line_and_ignores_duplicate_webhooks(d
     )
     db_session.add_all([cart, order, other_order])
     await db_session.flush()
+    order.payment.transaction_id = f"cs_purchase_{order.payment.id}"
     paid_at = datetime(2026, 12, 1, 23, 55, tzinfo=timezone.utc)
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
 
@@ -153,6 +156,8 @@ async def test_payment_rolls_back_events_when_cart_write_fails(db_session, shop)
     db_session.add(order)
     await db_session.flush()
     order_id, payment_id = order.id, order.payment.id
+    order.payment.transaction_id = f"cs_purchase_{payment_id}"
+    await db_session.flush()
     cart_repository = Mock(
         spec=CartSQLAlchemyRepository,
         remove_items_by_customer_and_books=AsyncMock(side_effect=RuntimeError("cart write failed")),
@@ -200,6 +205,7 @@ async def test_complete_zero_amount_checkout_fulfils_without_payment_intent(db_s
 
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
     checkout = replace(paid_checkout(order.id, order.payment.id, 0), payment_status="no_payment_required")
+    order.payment.transaction_id = checkout.session_id
     assert await reconcile.apply(replace(checkout, status="open")) == ReconciliationOutcome.UNCHANGED
     assert await reconcile.apply(checkout) == ReconciliationOutcome.PAID
     assert order.payment.payment_intent_id is None
@@ -220,6 +226,7 @@ async def test_late_payment_rereserves_all_books_or_marks_refund_required(db_ses
     await db_session.flush()
 
     checkout = paid_checkout(order.id, order.payment.id, 3000)
+    order.payment.transaction_id = checkout.session_id
     checkout = replace(checkout, payment_intent_id="pi_purchase_late")
     reconcile, refresh = reconcile_usecase(db_session, cart_repository=CartSQLAlchemyRepository(db_session))
     outcome = await reconcile.apply(checkout)
@@ -248,15 +255,19 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
     user_id, (book, *_) = shop
     book.quantity = 5
     old = datetime.now(timezone.utc) - timedelta(hours=2)
-    cases = ("paid", "expired", "open", "unreachable", "lost_session", "unknown")
+    cases = ("paid", "expired", "open", "unreachable", "lost_session", "recovered_open", "unknown")
     orders = {name: new_order(user_id, [(book, 1)]) for name in cases}
     for name, order in orders.items():
         order.created_at = old
         order.payment.currency = "USD"
-        if name not in {"lost_session", "unknown"}:
+        if name not in {"lost_session", "recovered_open", "unknown"}:
             order.payment.transaction_id = f"cs_worker_{name}"
     db_session.add_all(orders.values())
     await db_session.flush()
+    lost = orders["lost_session"]
+    lost.payment.stripe_checkout_request = {"metadata": {"order_id": str(lost.id), "payment_id": str(lost.payment.id)}}
+    opened = orders["recovered_open"]
+    opened.payment.stripe_checkout_attempt_id = str(uuid4())
 
     paid_at = old + timedelta(minutes=10)
     snapshots = {
@@ -264,10 +275,13 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
             session_id=f"cs_worker_{name}", order_id=orders[name].id, payment_id=orders[name].payment.id,
             status=session_status, payment_status=payment_status, amount_total=1000, currency="USD",
             paid_at=paid_at if payment_status == "paid" else None,
+            attempt_id=orders[name].payment.stripe_checkout_attempt_id,
+            url="https://checkout.stripe.test/found" if name == "recovered_open" else None,
         )
         for name, session_status, payment_status in (
             ("paid", "complete", "paid"), ("expired", "expired", "unpaid"),
             ("open", "open", "unpaid"), ("lost_session", "expired", "unpaid"),
+            ("recovered_open", "open", "unpaid"),
         )
     }
 
@@ -279,6 +293,9 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
     async def find_session_id(**search):
         if search["order_id"] == orders["lost_session"].id:
             return "cs_worker_lost_session"
+        if search["order_id"] == opened.id:
+            assert search["attempt_id"] == opened.payment.stripe_checkout_attempt_id
+            return "cs_worker_recovered_open"
         return None
 
     gateway = Mock(spec=StripeCheckoutGateway, retrieve=retrieve, find_session_id=find_session_id)
@@ -310,17 +327,22 @@ async def test_scheduled_reconciliation_requires_stripe_final_state(db_session, 
     assert orders["expired"].status == OrderStatusENUM.CANCELED
     assert orders["lost_session"].status == OrderStatusENUM.CANCELED
     assert orders["lost_session"].payment.transaction_id == "cs_worker_lost_session"
+    assert opened.payment.transaction_id == "cs_worker_recovered_open"
+    assert opened.payment.stripe_checkout_url == "https://checkout.stripe.test/found"
     assert orders["open"].status == orders["unreachable"].status == orders["unknown"].status == OrderStatusENUM.PENDING
     assert book.quantity == 7
     refresh.after_events_saved.assert_awaited_once_with(user_id)
 
 
 @pytest.mark.asyncio
-async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup_db):
+@pytest.mark.parametrize("same_event", [False, True])
+async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup_db, same_event):
     async with AsyncSession(engine, expire_on_commit=False) as session:
         user_id, books = await add_shop(session)
         order = new_order(user_id, [(books[0], 1), (books[1], 1)])
         session.add(order)
+        await session.flush()
+        order.payment.transaction_id = f"cs_purchase_{order.payment.id}"
         await session.commit()
         order_id, payment_id = order.id, order.payment.id
         book_ids = [book.id for book in books]
@@ -328,19 +350,23 @@ async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup
 
     start = asyncio.Barrier(2)
 
-    async def deliver_webhook():
+    async def deliver_webhook(delivery):
         async with AsyncSession(engine, expire_on_commit=False) as session:
             reconcile, refresh = reconcile_usecase(
                 session, cart_repository=CartSQLAlchemyRepository(session)
             )
             await session.connection()
             await start.wait()
-            await reconcile.apply(paid_checkout(order_id, payment_id, 2000))
+            checkout = paid_checkout(order_id, payment_id, 2000)
+            event_id = f"evt_parallel_{order_id}_{0 if same_event else delivery}"
+            await reconcile.process_webhook(StripeCheckoutWebhook(
+                event_id, "checkout.session.completed", checkout.session_id, checkout,
+            ))
             return refresh.after_events_saved.await_count
 
     try:
         calls = await asyncio.wait_for(
-            asyncio.gather(deliver_webhook(), deliver_webhook()), timeout=5
+            asyncio.gather(deliver_webhook(0), deliver_webhook(1)), timeout=5
         )
         assert sorted(calls) == [0, 1]
 
@@ -351,6 +377,10 @@ async def test_parallel_payment_webhooks_save_each_order_line_once(engine, setup
                 .order_by(CustomerEventModel.book_id)
             )).all()
             assert purchased == sorted(book_ids[:2])
+            receipts = (await session.scalars(select(StripeWebhookEventModel.outcome).where(
+                StripeWebhookEventModel.session_id == f"cs_purchase_{payment_id}",
+            ))).all()
+            assert sorted(receipts) == (["paid"] if same_event else ["paid", "unchanged"])
     finally:
         async with AsyncSession(engine) as session, session.begin():
             await session.execute(delete(UserModel).where(UserModel.id == user_id))

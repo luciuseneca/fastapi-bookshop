@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import (
@@ -110,6 +111,9 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
     )
     stripe_checkout_request: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     stripe_checkout_url: Mapped[str | None] = mapped_column(Text)
+    stripe_checkout_attempt_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    stripe_checkout_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stripe_checkout_rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     paid_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
@@ -127,6 +131,16 @@ class PaymentModel(Base, IDMixin, TimestampMixin):
         back_populates="payment", 
         lazy="raise",
     )
+
+
+class StripeWebhookEventModel(Base):
+    __tablename__ = "stripe_webhook_events"
+
+    event_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(100))
+    session_id: Mapped[str | None] = mapped_column(String(255))
+    outcome: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AddressModel(Base, IDMixin, TimestampMixin):

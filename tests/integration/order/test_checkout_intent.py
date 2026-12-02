@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -6,13 +7,14 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 import stripe
+from dishka import Provider, Scope, from_context, make_async_container
+from dishka.integrations.fastapi import setup_dishka
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config.base import get_settings
-from app.core.db.postgres import db_helper
 from app.core.error_handlers import register_error_handlers
 from app.order.api.requests.order.create import OrderCreateREQT, OrderItemREQT
 from app.order.api.routers.order import order_router
@@ -28,8 +30,9 @@ from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.dto.order.stripe_checkout import StripeCheckout
 from app.order.exceptions.order import CheckoutIntentConflictERR, OrderBookNotAvailableERR
-from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
+from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway, StripeCheckoutRejected
 from app.order.usecase.order.buy_cart import BuyCart
+from app.order.usecase.order.create_checkout import CreateOrderCheckout
 from app.order.usecase.order.purchase import BuyBooks
 from app.order.usecase.order.reconcile import ReconcileOrderCheckout, ReconciliationOutcome
 from app.product.db.postgres.models import AuthorModel, BookCategoryModel, BookModel
@@ -74,17 +77,30 @@ async def committed_shop(engine, setup_db):
 
 
 def buy_books(session):
+    transaction = SQLAlchemyTransaction(session)
+    books = BookSQLAlchemyREPO(session)
+    orders = OrderSQLAlchemyRepository(session)
     return BuyBooks(
-        transaction=SQLAlchemyTransaction(session),
-        book_repository=BookSQLAlchemyREPO(session),
+        transaction=transaction,
+        book_repository=books,
         user_repository=CustomerSQLAlchemyREPO(session),
-        order_repository=OrderSQLAlchemyRepository(session),
-        stripe_checkout=StripeCheckoutGateway("sk_test_stub"),
+        order_repository=orders,
+        create_checkout=CreateOrderCheckout(transaction, orders, books, StripeCheckoutGateway("sk_test_stub")),
     )
 
 
 def create_order_data(book_id, quantity):
     return OrderCreateREQT(items=[OrderItemREQT(book_id=book_id, quantity=quantity)])
+
+
+def stripe_session(request, *, session_id, url):
+    return SimpleNamespace(to_dict=lambda: {
+        "object": "checkout.session", "id": session_id, "url": url,
+        "mode": request["mode"], "metadata": request["metadata"],
+        "status": "open", "payment_status": "unpaid",
+        "amount_total": sum(line["price_data"]["unit_amount"] * line["quantity"] for line in request["line_items"]),
+        "currency": request["line_items"][0]["price_data"]["currency"],
+    })
 
 
 @pytest.mark.asyncio
@@ -95,11 +111,13 @@ async def test_cart_retry_reuses_price_quantity_and_stripe_request(db_session, m
     db_session.add(CartModel(user_id=customer.id, items=[cart_item]))
     await db_session.flush()
 
-    create_session = AsyncMock(side_effect=[
-        stripe.APIConnectionError("connection lost"),
-        SimpleNamespace(id="cs_cart_retry", url="https://checkout.stripe.test/cart-retry"),
-    ])
-    monkeypatch.setattr(stripe.checkout.Session, "create_async", create_session)
+    async def create_after_timeout(request, *, options):
+        if create_session.await_count == 1:
+            raise stripe.APIConnectionError("connection lost")
+        return stripe_session(request, session_id="cs_cart_retry", url="https://checkout.stripe.test/cart-retry")
+
+    create_session = AsyncMock(side_effect=create_after_timeout)
+    monkeypatch.setattr(stripe.checkout.SessionService, "create_async", create_session)
     buy = buy_books(db_session)
     checkout = BuyCart(CartSQLAlchemyRepository(db_session), buy)
 
@@ -118,7 +136,7 @@ async def test_cart_retry_reuses_price_quantity_and_stripe_request(db_session, m
     assert await checkout.buy(customer.id, idempotency_key="cart-intent") == replay
     assert create_session.call_count == 2
     assert create_session.call_args_list[0] == create_session.call_args_list[1]
-    request = create_session.call_args.kwargs
+    request = create_session.await_args.args[0]
     assert request["adaptive_pricing"] == {"enabled": False}
     assert request["line_items"] == [{
         "price_data": {
@@ -133,6 +151,7 @@ async def test_cart_retry_reuses_price_quantity_and_stripe_request(db_session, m
     assert (line.quantity, line.price) == (2, Decimal("14.99"))
     assert order.total_amount == payment.amount == Decimal("29.98")
     assert payment.currency == "EUR"
+    assert payment.stripe_checkout_attempt_id == request["metadata"]["checkout_attempt_id"]
     assert book.quantity == 8
 
     with pytest.raises(CheckoutIntentConflictERR):
@@ -140,17 +159,127 @@ async def test_cart_retry_reuses_price_quantity_and_stripe_request(db_session, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_response_lost", [False, True])
+async def test_checkout_releases_reservation_only_after_definitive_first_rejection(
+    db_session, monkeypatch, first_response_lost,
+):
+    customer, book = await add_shop(db_session)
+    rejection = stripe.InvalidRequestError("invalid request", param="line_items", http_status=400)
+    responses = [stripe.APIConnectionError("connection lost")] if first_response_lost else []
+    create = AsyncMock(side_effect=[*responses, rejection])
+    monkeypatch.setattr(stripe.checkout.SessionService, "create_async", create)
+    buy = buy_books(db_session)
+    order_data = create_order_data(book.id, 2)
+
+    first = await buy.buy(customer.id, order_data, idempotency_key="rejection")
+    retry = await buy.buy(customer.id, order_data, idempotency_key="rejection")
+    assert first == retry
+    payment = await db_session.get(PaymentModel, first.payment_id)
+    if first_response_lost:
+        assert retry.order_status == OrderStatusENUM.PENDING
+        assert payment.stripe_checkout_rejected_at is None
+        assert book.quantity == 8
+        assert create.await_args_list[0] == create.await_args_list[1]
+    else:
+        assert retry.order_status == OrderStatusENUM.CANCELED
+        assert retry.payment_status == PaymentStatusENUM.FAILED
+        assert payment.stripe_checkout_rejected_at is not None
+        assert book.quantity == 10
+        create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_retry_worker_can_resume_after_request_wait_budget(db_session, monkeypatch):
+    from app.order.service.infrastructure import stripe_checkout
+
+    customer, book = await add_shop(db_session)
+    gateway = StripeCheckoutGateway("sk_test_stub")
+    monkeypatch.setattr(stripe_checkout, "STRIPE_WAIT_SECONDS", 0.02)
+    wait_forever = asyncio.Event()
+
+    async def create_after_budget(request, *, options):
+        if create.await_count == 1:
+            await wait_forever.wait()
+        return stripe_session(request, session_id="cs_retry_worker", url="https://checkout.stripe.test/recovered")
+
+    create = AsyncMock(side_effect=create_after_budget)
+    monkeypatch.setattr(stripe.checkout.SessionService, "create_async", create)
+    buy = buy_books(db_session)
+    order_data = create_order_data(book.id, 2)
+    first = await buy.buy(customer.id, order_data, idempotency_key="recovery")
+    assert first.order_status == OrderStatusENUM.PENDING
+    assert first.stripe_checkout_url is None
+
+    repo = OrderSQLAlchemyRepository(db_session)
+    now = datetime.now(timezone.utc) + timedelta(seconds=30)
+    assert first.order_id in await repo.get_checkout_retry_ids(now, after_id=0)
+    worker = CreateOrderCheckout(
+        SQLAlchemyTransaction(db_session), repo, BookSQLAlchemyREPO(db_session), gateway,
+    )
+    try:
+        recovered = await worker.create(first.order_id)
+    finally:
+        await gateway.close()
+    assert recovered.stripe_checkout_url == "https://checkout.stripe.test/recovered"
+    assert await buy.buy(customer.id, order_data, idempotency_key="recovery") == recovered
+    assert create.await_args_list[0] == create.await_args_list[1]
+    assert book.quantity == 8
+
+
+@pytest.mark.asyncio
+async def test_definitive_rejection_survives_stock_lock(engine, committed_shop, monkeypatch):
+    from app.order.usecase.order import create_checkout
+
+    customer_id, book_id = committed_shop
+    monkeypatch.setattr(create_checkout, "CHECKOUT_SAVE_SECONDS", 0.1)
+
+    async with AsyncSession(engine) as locker, AsyncSession(engine, expire_on_commit=False) as session:
+        async def reject_checkout(*args):
+            await locker.execute(select(BookModel.id).where(BookModel.id == book_id).with_for_update())
+            raise StripeCheckoutRejected
+
+        create = AsyncMock(side_effect=reject_checkout)
+        monkeypatch.setattr(StripeCheckoutGateway, "create", create)
+        buy = buy_books(session)
+        order_data = create_order_data(book_id, 2)
+        pending = await buy.buy(customer_id, order_data, idempotency_key="reject-locked-stock")
+        assert pending.order_status == OrderStatusENUM.PENDING
+
+        async with AsyncSession(engine) as observer:
+            payment = await observer.get(PaymentModel, pending.payment_id)
+            assert payment.stripe_checkout_rejected_at is not None
+            assert (await observer.get(BookModel, book_id)).quantity == 8
+
+        await locker.rollback()
+        canceled = await buy.buy(customer_id, order_data, idempotency_key="reject-locked-stock")
+        assert canceled.order_id == pending.order_id
+        assert canceled.order_status == OrderStatusENUM.CANCELED
+        assert (await session.get(BookModel, book_id)).quantity == 10
+        create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_checkout_http_requires_a_key_and_returns_the_original_order(db_session, monkeypatch):
     customer, book = await add_shop(db_session)
-    create = AsyncMock(return_value=SimpleNamespace(
-        id="cs_http_checkout", url="https://checkout.stripe.test/http-checkout",
+    create = AsyncMock(side_effect=lambda request, **_: stripe_session(
+        request, session_id="cs_http_checkout", url="https://checkout.stripe.test/http-checkout",
     ))
-    monkeypatch.setattr(StripeCheckoutGateway, "create", create)
+    monkeypatch.setattr(stripe.checkout.SessionService, "create_async", create)
+    purchase = buy_books(db_session)
+
+    class CheckoutTestProvider(Provider):
+        books = from_context(BuyBooks, scope=Scope.APP)
+        cart = from_context(BuyCart, scope=Scope.APP)
+
+    container = make_async_container(CheckoutTestProvider(), context={
+        BuyBooks: purchase,
+        BuyCart: BuyCart(CartSQLAlchemyRepository(db_session), purchase),
+    })
     app = FastAPI()
     app.include_router(order_router)
     register_error_handlers(app)
     app.dependency_overrides[auth_customer] = lambda: SimpleNamespace(sub=customer.id)
-    app.dependency_overrides[db_helper.session_getter] = lambda: db_session
+    setup_dishka(container, app)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         body = {"items": [{"book_id": book.id, "quantity": 1}]}
@@ -169,6 +298,7 @@ async def test_checkout_http_requires_a_key_and_returns_the_original_order(db_se
         assert conflict.status_code == 409
         assert conflict.json()["error_code"] == "checkout_idempotency_conflict"
         create.assert_awaited_once()
+    await container.close()
 
 
 @pytest.mark.asyncio
@@ -222,6 +352,7 @@ async def test_expired_checkout_restores_stock_after_concurrent_commit(engine, c
         checkout = StripeCheckout(
             session_id="cs_expired_stock", order_id=order.order_id, payment_id=payment.id,
             status="expired", payment_status="unpaid", amount_total=2998, currency=payment.currency,
+            attempt_id=payment.stripe_checkout_attempt_id,
         )
 
         async with AsyncSession(engine) as concurrent_session, concurrent_session.begin():
@@ -247,14 +378,16 @@ async def test_expired_checkout_restores_stock_after_concurrent_commit(engine, c
 
 @pytest.mark.asyncio
 async def test_parallel_retries_make_one_order_and_allow_a_new_intent(engine, committed_shop, monkeypatch):
-    def create_session(idempotency_key, **kwargs):
-        return SimpleNamespace(
-            id=f"cs_{idempotency_key}",
+    def create_session(request, *, options):
+        idempotency_key = options["idempotency_key"]
+        return stripe_session(
+            request,
+            session_id=f"cs_{idempotency_key}",
             url=f"https://checkout.stripe.test/{idempotency_key}",
         )
 
     create = AsyncMock(side_effect=create_session)
-    monkeypatch.setattr(stripe.checkout.Session, "create_async", create)
+    monkeypatch.setattr(stripe.checkout.SessionService, "create_async", create)
     customer_id, book_id = committed_shop
     start = asyncio.Barrier(2)
     order_data = create_order_data(book_id, 2)
@@ -266,11 +399,13 @@ async def test_parallel_retries_make_one_order_and_allow_a_new_intent(engine, co
 
     first, replay = await asyncio.wait_for(asyncio.gather(checkout(), checkout()), timeout=5)
     assert first == replay
-    assert {call.kwargs["idempotency_key"] for call in create.call_args_list} == {
-        f"bookshop_checkout_{first.payment_id}",
-    }
+    assert len({call.kwargs["options"]["idempotency_key"] for call in create.await_args_list}) == 1
 
     async with AsyncSession(engine, expire_on_commit=False) as session:
+        payment = await session.get(PaymentModel, first.payment_id)
+        assert create.await_args.kwargs["options"]["idempotency_key"] == (
+            f"bookshop_checkout_{payment.stripe_checkout_attempt_id}"
+        )
         buy = buy_books(session)
         with pytest.raises(CheckoutIntentConflictERR):
             await buy.buy(customer_id, create_order_data(book_id, 3), idempotency_key="same")

@@ -1,7 +1,7 @@
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 
 from sqlalchemy.exc import DBAPIError
 
@@ -24,7 +24,8 @@ from app.order.exceptions.order import (
     OrderItemsLimitExceededERR,
     OrderQuantityInvalidERR,
 )
-from app.order.service.infrastructure.stripe_checkout import StripeCheckoutGateway
+from app.order.service.infrastructure.stripe_checkout import MIN_CHECKOUT_TTL_MINUTES
+from app.order.usecase.order.create_checkout import CreateOrderCheckout, checkout_result
 from app.product.db.postgres.repositories.sqlalchemy.book import BookSQLAlchemyREPO
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.pricing import calculate_catalog_line_price, get_catalog_currency, to_minor_units
@@ -37,7 +38,6 @@ settings = get_settings()
 # SQLSTATE 55P03 — lock_not_available:
 # строки уже заблокированы другой транзакцией (FOR UPDATE NOWAIT)
 _LOCK_NOT_AVAILABLE = "55P03"
-_STRIPE_CREATE_RETRY_WINDOW = timedelta(hours=23)
 
 
 def _is_lock_not_available(exc: DBAPIError) -> bool:
@@ -53,13 +53,13 @@ class BuyBooks:
         book_repository: BookSQLAlchemyREPO,
         user_repository: CustomerSQLAlchemyREPO,
         order_repository: OrderSQLAlchemyRepository,
-        stripe_checkout: StripeCheckoutGateway,
+        create_checkout: CreateOrderCheckout,
     ):
         self._transaction = transaction
         self.book_repository = book_repository
         self.user_repository = user_repository
         self.order_repository = order_repository
-        self.stripe_checkout = stripe_checkout
+        self._create_checkout = create_checkout
 
     async def buy(
         self,
@@ -87,35 +87,15 @@ class BuyBooks:
             elif order.request_fingerprint != fingerprint:
                 raise CheckoutIntentConflictERR()
 
-            result = self._result(order)
-            checkout_request = order.payment.stripe_checkout_request
-            can_create = (
-                order.status == OrderStatusENUM.PENDING
-                and order.payment.status == PaymentStatusENUM.PENDING
+            result = checkout_result(order)
+            needs_session = (
+                result.order_status == OrderStatusENUM.PENDING
                 and order.payment.transaction_id is None
-                and checkout_request is not None
-                and datetime.now(timezone.utc) - order.created_at < _STRIPE_CREATE_RETRY_WINDOW
+                and order.payment.stripe_checkout_request is not None
             )
-        if not can_create or checkout_request is None:
+        if not needs_session:
             return result
-
-        # Stripe runs outside the stock transaction. Concurrent retries use the
-        # same key and the same persisted parameters, including the deadline.
-        checkout_session = await self.stripe_checkout.create(result.payment_id, checkout_request)
-
-        async with self._transaction:
-            order = await self.order_repository.get_by_id_with_items(
-                result.order_id, for_update=True,
-            )
-            if order is None:
-                return result
-            payment = order.payment
-            if checkout_session is not None and payment.transaction_id is None:
-                payment.transaction_id = checkout_session.id
-                payment.stripe_checkout_request = None
-                if order.status == OrderStatusENUM.PENDING:
-                    payment.stripe_checkout_url = checkout_session.url
-            return self._result(order)
+        return await self._create_checkout.create(result.order_id) or result
 
     async def _reserve(
         self,
@@ -184,6 +164,7 @@ class BuyBooks:
                 currency=currency,
                 method=payment_method,
                 status=PaymentStatusENUM.PENDING,
+                stripe_checkout_attempt_id=str(uuid4()),
             ),
         )
         session = self.order_repository.session
@@ -191,8 +172,8 @@ class BuyBooks:
         await session.flush()
 
         stripe_settings = settings.stripe
-        # Send a small margin over Stripe's 30-minute minimum for network latency.
-        session_minutes = max(31, stripe_settings.checkout_ttl_minutes)
+        # Leave time for the worker to retry within Stripe's minimum 30-minute lifetime.
+        session_minutes = max(MIN_CHECKOUT_TTL_MINUTES, stripe_settings.checkout_ttl_minutes)
         order.payment.stripe_checkout_request = {
             "mode": "payment",
             "payment_method_types": ["card"],
@@ -202,19 +183,10 @@ class BuyBooks:
             "line_items": line_items,
             "success_url": stripe_settings.success_url.format(order_id=order.id),
             "cancel_url": stripe_settings.cancel_url.format(order_id=order.id),
-            "metadata": {"order_id": str(order.id), "payment_id": str(order.payment.id)},
+            "metadata": {
+                "order_id": str(order.id),
+                "payment_id": str(order.payment.id),
+                "checkout_attempt_id": order.payment.stripe_checkout_attempt_id,
+            },
         }
         return order
-
-    @staticmethod
-    def _result(order: OrderModel) -> CheckoutResultDTO:
-        payment = order.payment
-        return CheckoutResultDTO(
-            order_id=order.id,
-            payment_id=payment.id,
-            stripe_checkout_url=(
-                payment.stripe_checkout_url if order.status == OrderStatusENUM.PENDING else None
-            ),
-            order_status=order.status,
-            payment_status=payment.status,
-        )
