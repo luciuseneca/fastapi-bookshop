@@ -28,11 +28,12 @@ async def agent_chat_router(
     user: CustomerAuthorizedREQT = Depends(auth_customer),
 ):
     """SSE-события: `token` (кусок текста), `tool` (вызов инструмента),
-    `done` (полный ответ и данные проверенного заказа, если есть), `error`."""
+    `done` (полный ответ, карточки книг или данные проверенного заказа), `error`."""
     return EventSourceResponse(
         service.stream_chat(
             user_id=user.sub,
             message=body.message,
             order_id=body.order_id,
+            book_selection_id=body.book_selection_id,
         ),
     )

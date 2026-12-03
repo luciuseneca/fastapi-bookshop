@@ -77,6 +77,8 @@
             flow: $('[data-role="agent-flow"]'),
             messageLimit: null,
             sending: false,
+            bookSelectionId: null,
+            bookActions: null,
             status: { text: "", cls: "" },
             loginShown: false,
         },
@@ -154,6 +156,9 @@
         agentCount.textContent = `${Math.min(chars.length, pane.messageLimit)} / ${pane.messageLimit} символов`;
         pane.send.disabled = pane.sending || !pane.input.value.trim();
         $('[data-start="order"]').disabled = pane.sending;
+        if (pane.bookActions) {
+            for (const button of pane.bookActions.children) button.disabled = pane.sending;
+        }
     }
 
     async function ensureAgentLimit() {
@@ -223,13 +228,64 @@
         }
     }
 
-    async function agentSend(orderId = null) {
+    function showBookCards(pane, answer, books, selectionId) {
+        const group = document.createElement("div");
+        group.className = "cw-book-results";
+        const list = document.createElement("ol");
+        list.className = "cw-book-list";
+        list.setAttribute("aria-label", "Подборка книг");
+        for (const book of books) {
+            const card = document.createElement("li");
+            card.className = "cw-book-card";
+            const link = document.createElement("a");
+            link.href = `/books/${encodeURIComponent(book.slug)}`;
+            link.textContent = book.title;
+            const details = document.createElement("div");
+            details.className = "cw-book-details";
+            const price = fmtPrice(book.unit_price, book.currency);
+            details.textContent = book.author ? `${book.author} · ${price}` : price;
+            const reason = document.createElement("p");
+            reason.textContent = book.reason;
+            card.append(link, details, reason);
+            list.appendChild(card);
+        }
+        group.appendChild(list);
+        answer.after(group);
+
+        pane.bookActions?.remove();
+        pane.bookActions = null;
+        pane.bookSelectionId = selectionId ?? null;
+        if (!pane.bookSelectionId) return;
+
+        const actions = document.createElement("div");
+        actions.className = "cw-book-actions";
+        const labels = [
+            ...(books.length >= 2 ? ["Сравнить эти две"] : []),
+            "Похожее, но дешевле",
+            "Другой автор",
+        ];
+        for (const label of labels) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "btn btn-ghost";
+            button.textContent = label;
+            button.disabled = pane.sending;
+            if (label === "Сравнить эти две") button.title = "Сравнить первую и вторую книги";
+            if (label === "Похожее, но дешевле") button.title = "Дешевле первой книги в подборке";
+            button.addEventListener("click", () => void agentSend({ action: label }));
+            actions.appendChild(button);
+        }
+        group.appendChild(actions);
+        pane.bookActions = actions;
+    }
+
+    async function agentSend({ orderId = null, action = null } = {}) {
         const pane = panes.agent;
-        const text = orderId === null ? pane.input.value.trim() : `Проверьте заказ №${orderId}`;
+        const text = orderId === null ? (action ?? pane.input.value.trim()) : `Проверьте заказ №${orderId}`;
         if (pane.sending || pane.messageLimit === null || !text || Array.from(text).length > pane.messageLimit) return;
 
         addMsg(pane, "msg-user", text);
-        if (orderId === null) pane.input.value = "";
+        if (orderId === null && action === null) pane.input.value = "";
         pane.sending = true;
         syncAgentInput();
         setStatus("agent", "думает…", "on");
@@ -240,6 +296,7 @@
 
         try {
             const request = orderId === null ? { message: text } : { message: text, order_id: orderId };
+            if (orderId === null && pane.bookSelectionId) request.book_selection_id = pane.bookSelectionId;
             await streamChat(request, (event, data) => {
                 if (event === "token") {
                     acc += data;
@@ -251,6 +308,7 @@
                 } else if (event === "done") {
                     const result = asJson(data);
                     if (result?.answer) answer.textContent = result.answer;
+                    if (result?.books?.length) showBookCards(pane, answer, result.books, result.book_selection_id);
                     if (Number.isSafeInteger(result?.order_id) && result.order_summary) {
                         const button = document.createElement("button");
                         button.type = "button";
@@ -594,7 +652,7 @@
             if (action === "order") {
                 showOrderPicker(pane, (orderId) => {
                     pane.input.focus();
-                    void agentSend(orderId);
+                    void agentSend({ orderId });
                 });
             } else if (action === "operator") {
                 showHandoffPreview(pane, { cancelLabel: "Задать вопрос боту" });

@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from decimal import Decimal
 from typing import Optional
 
@@ -24,7 +25,8 @@ class AgentBooksSQLAlchemyREPO:
                 joinedload(BookModel.author),
                 joinedload(BookModel.category),
             )
-            .where(BookModel.is_available.is_(True))
+            .where(BookModel.is_available.is_(True), BookModel.quantity > 0)
+            .execution_options(populate_existing=True)
         )
 
     async def get_by_ids(self, book_ids: list[int]) -> list[BookModel]:
@@ -48,17 +50,38 @@ class AgentBooksSQLAlchemyREPO:
         price_max: Optional[Decimal] = None,
         rating_min: Optional[Decimal] = None,
         limit: int = 10,
+        *,
+        candidate_ids: list[int] | None = None,
+        exclude_ids: Collection[int] = (),
+        exclude_keys: Collection[str] = (),
+        exclude_author_ids: Collection[int] = (),
     ) -> list[BookModel]:
+        if candidate_ids == []:
+            return []
+
         stmt = self._base_query()
 
         if title:
             stmt = stmt.where(BookModel.title.ilike(f"%{title}%"))
 
-        if author_name:
+        if author_name or exclude_keys:
             stmt = stmt.join(
                 AuthorModel,
                 BookModel.author_id == AuthorModel.id,
-            ).where(AuthorModel.name.ilike(f"%{author_name}%"))
+            )
+        if author_name:
+            stmt = stmt.where(AuthorModel.name.ilike(f"%{author_name}%"))
+        if exclude_keys:
+            identity = func.concat(
+                func.lower(func.trim(BookModel.title)),
+                "|",
+                func.lower(func.trim(AuthorModel.name)),
+            )
+            stmt = stmt.where(identity.not_in(exclude_keys))
+        if exclude_ids:
+            stmt = stmt.where(BookModel.id.not_in(exclude_ids))
+        if exclude_author_ids:
+            stmt = stmt.where(BookModel.author_id.not_in(exclude_author_ids))
 
         if category_name:
             stmt = stmt.join(
@@ -82,10 +105,19 @@ class AgentBooksSQLAlchemyREPO:
         if rating_min is not None:
             stmt = stmt.where(BookModel.rating >= rating_min)
 
-        stmt = stmt.order_by(
-            BookModel.rating.desc(),
-            BookModel.total_sales.desc(),
-        ).limit(limit)
+        if candidate_ids is None:
+            stmt = stmt.order_by(
+                BookModel.rating.desc(),
+                BookModel.total_sales.desc(),
+                BookModel.id,
+            ).limit(limit)
+        else:
+            stmt = stmt.where(BookModel.id.in_(candidate_ids))
 
         result = await self._session.execute(stmt)
-        return list(result.scalars().all())
+        books = list(result.scalars().all())
+        if candidate_ids is None:
+            return books
+
+        by_id = {book.id: book for book in books}
+        return [by_id[book_id] for book_id in candidate_ids if book_id in by_id][:limit]

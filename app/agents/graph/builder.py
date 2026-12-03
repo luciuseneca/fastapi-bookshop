@@ -43,8 +43,9 @@ def _add_tool_branch(
     system_prompt: str,
     tools: list[BaseTool],
     fallback_model: BaseChatModel | None = None,
+    finish_after_tools: bool = False,
 ) -> None:
-    """agent node <-> its own ToolNode loop, then END."""
+    """Connect an agent node to its tool node."""
     tools_node_name = f"{name}_tools"
 
     graph.add_node(
@@ -66,7 +67,7 @@ def _add_tool_branch(
             "end": END,
         },
     )
-    graph.add_edge(tools_node_name, name)
+    graph.add_edge(tools_node_name, END if finish_after_tools else name)
 
 
 def build_agent_graph(
@@ -74,13 +75,14 @@ def build_agent_graph(
     router_model: BaseChatModel,
     small_chat_model: BaseChatModel,
     book_tools: list[BaseTool],
+    cart_search_tools: list[BaseTool],
     order_tools: list[BaseTool],
     cart_tools: list[BaseTool],
 ) -> CompiledStateGraph:
     """
     START -> router -> one of the branches:
 
-      book_search  <-> book_search_tools   (RAG + exact filters)
+      book_search   -> book_search_tools   (RAG + exact filters)
       order_status <-> order_status_tools  (one order)
       order_list   <-> order_list_tools    (list of orders)
       cart         <-> cart_tools          (view cart, search + add to cart)
@@ -112,6 +114,7 @@ def build_agent_graph(
         system_prompt=BOOK_SEARCH_SYSTEM_PROMPT.format(catalog_currency=currency),
         tools=book_tools,
         fallback_model=small_chat_model,
+        finish_after_tools=True,
     )
 
     _add_tool_branch(
@@ -138,7 +141,7 @@ def build_agent_graph(
         chat_model=chat_model,
         system_prompt=CART_SYSTEM_PROMPT.format(catalog_currency=currency),
         # needs search tools to resolve a title into a book id
-        tools=[*cart_tools, *book_tools],
+        tools=[*cart_tools, *cart_search_tools],
         fallback_model=small_chat_model,
     )
 

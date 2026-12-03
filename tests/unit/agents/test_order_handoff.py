@@ -83,7 +83,7 @@ async def test_free_text_handoff_uses_verified_tool_result(found, monkeypatch):
     graph.add_edge("order_status", END)
 
     compiled = graph.compile()
-    monkeypatch.setattr(service, "_build_graph", lambda _: compiled)
+    monkeypatch.setattr(service, "_build_graph", lambda *_: compiled)
     result = await chat_result(service, "Что с заказом №25?")
 
     repository.get_by_id_for_customer.assert_awaited_once_with(order_id=25, user_id=12)

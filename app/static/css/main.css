@@ -933,6 +933,27 @@ img { max-width: 100%; display: block; }
 .cw-body .msg { max-width: 85%; }
 .cw-handoff-action { align-self: flex-start; text-align: left; }
 
+.cw-book-list {
+    display: grid;
+    gap: .45rem;
+    margin: 0;
+    padding-inline-start: 1.45rem;
+}
+
+.cw-book-card {
+    padding: .55rem .65rem;
+    border: 1px solid var(--border);
+    border-radius: .55rem;
+    background: var(--card-bg);
+    overflow-wrap: anywhere;
+}
+
+.cw-book-card > a { font-weight: 600; }
+.cw-book-details { margin-top: .15rem; color: var(--muted); font-size: .85rem; }
+.cw-book-card p { margin: .25rem 0 0; font-size: .85rem; }
+.cw-book-actions { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; }
+.cw-book-actions .btn { padding: .3rem .55rem; font-size: .8rem; }
+
 .cw-flow {
     flex-shrink: 0;
     max-height: 65%;

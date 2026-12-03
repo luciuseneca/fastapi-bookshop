@@ -4,11 +4,12 @@ AGENT_CHAT_HISTORY_TTL = 60 * 60  # 1h
 AGENT_CHAT_HISTORY_MAX_MESSAGES = 20
 
 # --- shown books (per-user dedup between turns, Redis) ---
-AGENT_SHOWN_BOOKS_KEY = "agent:chat:shown_books:{user_id}"
+AGENT_SHOWN_BOOKS_KEY = "agent:chat:shown_books:v2:{user_id}"
 AGENT_SHOWN_BOOKS_MAX = 100
+AGENT_BOOK_CARD_LIMIT = 3
 
 # --- RAG search ---
-AGENT_RAG_SEARCH_LIMIT = 5
+AGENT_RAG_SEARCH_LIMIT = 50
 AGENT_RAG_SCORE_THRESHOLD = 0.35
 
 # --- exact filters search ---
@@ -31,10 +32,9 @@ AGENT_MESSAGE_TOO_LONG_MESSAGE = (
 # hard limit: request validation, protects the API itself
 AGENT_MESSAGE_HARD_MAX_CHARS = 10_000
 
-# --- answer cache (Redis, shared across users) ---
-AGENT_ANSWER_CACHE_KEY = "agent:chat:cache:v2:{currency}:{digest}"
-AGENT_ANSWER_CACHE_TTL = 60 * 60  # 1h — catalog/prices may change
-AGENT_ANSWER_CACHE_MIN_CHARS = 5
+# --- semantic search candidates (Redis, shared across users) ---
+AGENT_CANDIDATE_CACHE_KEY = "agent:search:candidates:v1:{digest}"
+AGENT_CANDIDATE_CACHE_TTL = 60 * 60  # 1h
 
 # --- one turn at a time (per user, Redis) ---
 AGENT_TURN_LOCK_KEY = "agent:chat:lock:{user_id}"

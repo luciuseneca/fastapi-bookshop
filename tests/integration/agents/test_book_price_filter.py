@@ -16,6 +16,7 @@ async def test_filter_compares_price_after_discount_and_rounding(db_session):
         category=BookCategoryModel(slug="category", title="Категория"),
         price=Decimal("10.01"),
         discount_percent=50,
+        quantity=1,
     )
     db_session.add(book)
     await db_session.flush()

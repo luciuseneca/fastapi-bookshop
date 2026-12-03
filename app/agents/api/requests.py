@@ -13,3 +13,4 @@ class AgentChatREQT(BaseModel):
         description="Сообщение пользователя агенту-консультанту",
     )
     order_id: int | None = Field(default=None, gt=0, le=2_147_483_647)
+    book_selection_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")

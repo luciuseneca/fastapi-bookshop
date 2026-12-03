@@ -6,10 +6,10 @@ from dishka import (
 from langchain_openai import ChatOpenAI
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.cache import BookCandidateCache
 from app.agents.db.repositories.books import AgentBooksSQLAlchemyREPO
 from app.agents.llm import AgentLLMFactory
 from app.agents.memory import RedisAgentChatHistory, ShownBooksTracker
-from app.agents.cache import AgentAnswerCache
 from app.agents.ratelimit import AgentRateLimiter
 from app.agents.service import AgentChatService
 from app.core.config.base import Settings
@@ -91,11 +91,11 @@ class AgentProvider(Provider):
         return AgentRateLimiter(redis)
 
     @provide
-    def answer_cache(
+    def candidate_cache(
         self,
         redis: RedisClient,
-    ) -> AgentAnswerCache:
-        return AgentAnswerCache(redis)
+    ) -> BookCandidateCache:
+        return BookCandidateCache(redis)
 
     @provide
     def agent_chat_service(
@@ -110,7 +110,7 @@ class AgentProvider(Provider):
         shown_books: ShownBooksTracker,
         cart_repo: CartSQLAlchemyRepository,
         rate_limiter: AgentRateLimiter,
-        answer_cache: AgentAnswerCache,
+        candidate_cache: BookCandidateCache,
     ) -> AgentChatService:
         return AgentChatService(
             llm_factory=llm_factory,
@@ -123,5 +123,5 @@ class AgentProvider(Provider):
             shown_books=shown_books,
             cart_repo=cart_repo,
             rate_limiter=rate_limiter,
-            answer_cache=answer_cache,
+            candidate_cache=candidate_cache,
         )

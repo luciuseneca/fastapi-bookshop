@@ -1,10 +1,12 @@
 import json
+from uuid import uuid4
 
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
 )
+from pydantic import BaseModel, Field
 
 from app.agents.config.base import (
     AGENT_CHAT_HISTORY_KEY,
@@ -13,6 +15,7 @@ from app.agents.config.base import (
     AGENT_SHOWN_BOOKS_KEY,
     AGENT_SHOWN_BOOKS_MAX,
 )
+from app.agents.search import BookSearchCriteria
 from app.shared.service.infrastructure.redis.clients import RedisClient
 
 
@@ -67,71 +70,50 @@ class RedisAgentChatHistory:
         )
 
 
+class ShownBookSelection(BaseModel):
+    id: str
+    book_ids: list[int]
+    author_ids: list[int]
+    criteria: BookSearchCriteria
+    excluded_author_ids: list[int]
+
+
+class ShownBooksState(BaseModel):
+    seen: dict[int, str] = Field(default_factory=dict)
+    latest: ShownBookSelection | None = None
+
+
 class ShownBooksTracker:
-    """Remembers which books were already recommended to a user (with TTL),
-    so repeated 'show me more' requests never return the same books.
-
-    Tracks both ids AND title+author keys: the catalog may contain the same
-    book under several ids (different editions), so id-only exclusion is
-    not enough.
-
-    Needed because tool results (with book ids) live only inside one graph
-    run — the dialog history keeps just the text, without ids.
-    """
+    """Keep the displayed editions and the ordered last selection per customer."""
 
     def __init__(self, redis: RedisClient):
         self._redis = redis
 
-    @staticmethod
-    def _key(user_id: int) -> str:
-        return AGENT_SHOWN_BOOKS_KEY.format(user_id=user_id)
+    async def load(self, user_id: int) -> ShownBooksState:
+        raw = await self._redis.string.get(AGENT_SHOWN_BOOKS_KEY.format(user_id=user_id))
+        return ShownBooksState.model_validate_json(raw) if raw else ShownBooksState()
 
-    @staticmethod
-    def book_key(title: str, author: str | None) -> str:
-        return f"{title.strip().lower()}|{(author or '').strip().lower()}"
-
-    async def get(self, user_id: int) -> tuple[list[int], set[str]]:
-        """Returns (shown ids, shown title+author keys)."""
-        raw = await self._redis.string.get(self._key(user_id))
-
-        if not raw:
-            return [], set()
-
-        entries = json.loads(raw)
-
-        # tolerate the old format: plain list of ids
-        if entries and isinstance(entries[0], int):
-            return entries, set()
-
-        return (
-            [entry["id"] for entry in entries],
-            {entry["key"] for entry in entries},
-        )
-
-    async def add(
+    async def record(
         self,
         user_id: int,
-        books: list[tuple[int, str]],
-    ) -> None:
-        """books: list of (book_id, title+author key)."""
-        shown_ids, _ = await self.get(user_id)
-        raw = await self._redis.string.get(self._key(user_id))
-        entries = json.loads(raw) if raw else []
-
-        if entries and isinstance(entries[0], int):  # migrate old format
-            entries = [{"id": book_id, "key": ""} for book_id in entries]
-
-        known = set(shown_ids)
-
-        for book_id, key in books:
-            if book_id not in known:
-                entries.append({"id": book_id, "key": key})
-                known.add(book_id)
-
-        entries = entries[-AGENT_SHOWN_BOOKS_MAX:]
-
+        state: ShownBooksState,
+        displayed: dict[int, str],
+        author_ids: list[int],
+        criteria: BookSearchCriteria,
+        excluded_author_ids: list[int],
+    ) -> str:
+        latest = ShownBookSelection(
+            id=uuid4().hex,
+            book_ids=list(displayed),
+            author_ids=author_ids,
+            criteria=criteria,
+            excluded_author_ids=excluded_author_ids,
+        )
+        seen = {**state.seen, **displayed}
+        updated = ShownBooksState(seen=dict(list(seen.items())[-AGENT_SHOWN_BOOKS_MAX:]), latest=latest)
         await self._redis.string.add(
-            self._key(user_id),
-            json.dumps(entries, ensure_ascii=False),
+            AGENT_SHOWN_BOOKS_KEY.format(user_id=user_id),
+            updated.model_dump_json(),
             ex=AGENT_CHAT_HISTORY_TTL,
         )
+        return latest.id
