@@ -56,15 +56,14 @@ class BotAnswerUC:
 
     async def generate(self, user_message: str, chat_id: int) -> None:
         async with self._transaction:
-            chat = await self.chat_repository.get_by_is_not_closed(chat_id)
-            if chat is None or chat.queued_at is not None or chat.manager_id is not None:
+            if not await self.chat_repository.is_handled_by_bot(chat_id):
                 return
 
         answer = find_faq_answer(user_message) or await self._search_faq(user_message)
 
         async with self._transaction:
-            chat = await self.chat_repository.get_by_is_not_closed(chat_id, for_update=True)
-            if chat is None or chat.queued_at is not None or chat.manager_id is not None:
+            # Hold the chat row lock through the message insert and commit.
+            if not await self.chat_repository.is_handled_by_bot(chat_id, for_update=True):
                 return
 
             message = await self.message_repository.save(ChatMessageModel(

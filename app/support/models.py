@@ -152,7 +152,6 @@ class ChatMessageModel(Base, IDMixin, TimestampMixin):
     chat_id: Mapped[int] = mapped_column(
         ForeignKey("chats.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
 
     sender: Mapped[ChatMessageSender] = mapped_column(
@@ -169,6 +168,8 @@ class ChatMessageModel(Base, IDMixin, TimestampMixin):
 
     chat: Mapped["ChatModel"] = relationship("ChatModel", back_populates="messages")
 
+
+Index("ix_chat_messages_chat_id_id", ChatMessageModel.chat_id, ChatMessageModel.id)
 
 Index(
     "uq_chat_messages_handoff_request",

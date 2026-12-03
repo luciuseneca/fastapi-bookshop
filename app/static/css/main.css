@@ -968,6 +968,19 @@ img { max-width: 100%; display: block; }
 .cw-flow .btn[hidden] { display: none; }
 .cw-order-list { display: grid; gap: .35rem; }
 
+.cw-support-nav {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .4rem .7rem;
+    border-bottom: 1px solid var(--border);
+}
+.cw-support-nav .btn,
+[data-role="support-older"] { font-size: .8rem; }
+.cw-support-nav .btn[hidden],
+[data-role="support-older"][hidden] { display: none; }
+[data-role="support-history-notice"]:empty { display: none; }
+
 .cw-input-row {
     display: flex;
     gap: .5rem;

@@ -25,7 +25,7 @@ def chat():
 def message_repositories(chat):
     chats = SimpleNamespace(
         get_by_customer_id=AsyncMock(return_value=chat),
-        get_by_is_not_closed=AsyncMock(return_value=chat),
+        is_handled_by_bot=AsyncMock(return_value=True),
         update_last_message_at=AsyncMock(),
         enqueue=AsyncMock(return_value=1),
     )
@@ -39,7 +39,7 @@ def message_repositories(chat):
 
     messages = SimpleNamespace(
         save=AsyncMock(side_effect=save),
-        get_list_by_chat_and_customer_id=AsyncMock(return_value=saved),
+        get_customer_messages=AsyncMock(side_effect=lambda *args, **kwargs: list(reversed(saved))),
     )
     return chats, messages
 
@@ -156,12 +156,12 @@ async def test_order_help_requires_confirmation_and_survives_reconnect(customer_
     background_search.assert_not_awaited()
 
     history_usecase = ChatMessagesFilterQH(messages)
-    history = await history_usecase.get_customer_chat_history(7, active_chat_id=12)
-    assert history[-1]["id"] == data["id"]
-    assert history[-1]["action"] == action
+    history = await history_usecase.get_customer_chat_messages(7, 12, allow_actions=True)
+    assert history.messages[-1].id == data["id"]
+    assert history.messages[-1].action == action
 
-    other_chat_history = await history_usecase.get_customer_chat_history(7, active_chat_id=13)
-    assert "action" not in other_chat_history[-1]
+    archived = await history_usecase.get_customer_chat_messages(7, 12, allow_actions=False)
+    assert archived.messages[-1].action is None
 
 
 @pytest.mark.parametrize(
@@ -235,17 +235,14 @@ async def test_semantic_faq_without_article_uses_fallback(faq_bot, service_unava
 
 
 @pytest.mark.asyncio
-async def test_pending_bot_answer_is_dropped_if_chat_was_enqueued(faq_bot, message_repositories, chat):
+async def test_pending_bot_answer_is_dropped_if_bot_no_longer_handles_chat(faq_bot, message_repositories):
     usecase, publish, _, qdrant = faq_bot
     chats, messages = message_repositories
-    chats.get_by_is_not_closed.side_effect = [
-        chat,
-        SimpleNamespace(queued_at=datetime.now(UTC), manager_id=None),
-    ]
+    chats.is_handled_by_bot.side_effect = [True, False]
     qdrant.get_similar.return_value = []
 
     await usecase.generate("Где оформляется подписка?", chat_id=12)
 
-    chats.get_by_is_not_closed.assert_awaited_with(12, for_update=True)
+    chats.is_handled_by_bot.assert_awaited_with(12, for_update=True)
     messages.save.assert_not_awaited()
     publish.assert_not_awaited()

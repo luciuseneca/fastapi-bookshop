@@ -49,6 +49,33 @@ class ChatSQLAlchemyRepository(BaseSQLAlchemyREPO[ChatModel]):
             if chat is not None:
                 return chat
 
+    async def get_for_customer(self, user_id: int, chat_id: int) -> ChatModel | None:
+        return await self.session.scalar(
+            select(self.model).where(self.model.user_id == user_id, self.model.id == chat_id)
+        )
+
+    async def get_closed_for_customer(
+        self, user_id: int, *, before_id: int | None, limit: int,
+    ) -> list[ChatModel]:
+        stmt = select(self.model).where(
+            self.model.user_id == user_id,
+            self.model.is_closed.is_(True),
+        )
+        if before_id is not None:
+            stmt = stmt.where(self.model.id < before_id)
+        return list(await self.session.scalars(stmt.order_by(self.model.id.desc()).limit(limit)))
+
+    async def is_handled_by_bot(self, chat_id: int, *, for_update: bool = False) -> bool:
+        stmt = select(self.model.id).where(
+            self.model.id == chat_id,
+            self.model.is_closed.is_(False),
+            self.model.queued_at.is_(None),
+            self.model.manager_id.is_(None),
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return (await self.session.scalar(stmt)) is not None
+
     async def update_last_message_at(self, chat_id: int) -> None:
         stmt = (
             update(self.model)

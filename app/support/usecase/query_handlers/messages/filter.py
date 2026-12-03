@@ -7,6 +7,9 @@ from app.support.models import ChatMessageSender
 from app.support.services.chat.order_help import restore_order_help
 
 
+CHAT_MESSAGES_PAGE_SIZE = 50
+
+
 class ChatMessageSchema(BaseModel):
     id: int
     sender: str
@@ -21,21 +24,33 @@ class ChatMessageSchema(BaseModel):
         return value.isoformat()
 
 
+class CustomerChatMessagePage(BaseModel):
+    messages: list[ChatMessageSchema]
+    next_before_id: int | None
+
+
 class ChatMessagesFilterQH:
     def __init__(self, message_repository: ChatMsgSQLAlchemyRepository):
         self.message_repository = message_repository
 
-    async def get_customer_chat_history(self, user_id: int, *, active_chat_id: int | None = None):
-        messages = await self.message_repository.get_list_by_chat_and_customer_id(user_id=user_id)
-        history = []
-        for message in messages:
+    async def get_customer_chat_messages(
+        self, user_id: int, chat_id: int, *, before_id: int | None = None, allow_actions: bool,
+    ) -> CustomerChatMessagePage:
+        rows = await self.message_repository.get_customer_messages(
+            user_id, chat_id, before_id=before_id, limit=CHAT_MESSAGES_PAGE_SIZE + 1,
+        )
+        messages = []
+        for message in reversed(rows[:CHAT_MESSAGES_PAGE_SIZE]):
             item = ChatMessageSchema.model_validate(message)
-            if message.chat_id == active_chat_id and message.sender == ChatMessageSender.BOT:
+            if allow_actions and message.sender == ChatMessageSender.BOT:
                 # The fixed bot prompts are stored as ordinary history entries.
                 order_help = restore_order_help(message.content)
                 if order_help is not None:
                     item.action = order_help.action()
 
-            history.append(item.model_dump(exclude_none=True))
+            messages.append(item)
 
-        return history
+        return CustomerChatMessagePage(
+            messages=messages,
+            next_before_id=messages[0].id if len(rows) > CHAT_MESSAGES_PAGE_SIZE else None,
+        )

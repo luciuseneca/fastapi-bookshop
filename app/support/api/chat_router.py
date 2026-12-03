@@ -141,6 +141,7 @@ async def support_chat_customer_ws(
     websocket: WebSocket,
     redis_pubsub: FromDishka[RedisPubsub],
     container: FromDishka[AsyncContainer],
+    resume_chat_id: int | None = Query(default=None, gt=0, le=2**31 - 1),
 ):
     user = await auth_user_ws(websocket)
 
@@ -158,9 +159,15 @@ async def support_chat_customer_ws(
 
     async with container() as request_container:
         chat_filter_qh = await request_container.get(ChatFilterQH)
-        user_chat = await chat_filter_qh.get_or_create_customer_chat(user_id=user_id)
-        chat_id = user_chat.id
+        if resume_chat_id is None:
+            user_chat = await chat_filter_qh.get_or_create_customer_chat(user_id=user_id)
+        else:
+            user_chat = await chat_filter_qh.get_customer_chat(user_id, resume_chat_id)
+        if user_chat is None or user_chat.is_closed:
+            await websocket.close(reason="chat closed")
+            return
 
+    chat_id = user_chat.id
     chat_channel = schat_channel(chat_id)
     kick_channel = schat_customer_kick_channel(user_id)
     async with redis_pubsub.subscription(chat_channel, kick_channel, LISTEN_EXPIRED_KEYS_CHANNEL) as messages:
@@ -169,20 +176,19 @@ async def support_chat_customer_ws(
         async with container() as request_container:
             chat_filter_qh = await request_container.get(ChatFilterQH)
             chat_messages_filter_qh = await request_container.get(ChatMessagesFilterQH)
-            user_chat = await chat_filter_qh.get_chat(chat_id)
-            history_messages = await chat_messages_filter_qh.get_customer_chat_history(
-                user_id=user_id, active_chat_id=chat_id
+            user_chat = await chat_filter_qh.get_customer_chat(user_id, chat_id)
+            if user_chat is None or user_chat.is_closed:
+                await websocket.close(reason="chat closed")
+                return
+            history = await chat_messages_filter_qh.get_customer_chat_messages(
+                user_id, chat_id, allow_actions=True,
             )
-
-        if user_chat is None:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=ChatNotFound.msg)
-            return
 
         await websocket.send_text(
             to_json({
                 WSMessageKeysEnum.TYPE: WSMessageTypeEnum.HISTORY,
                 "data": {
-                    "messages": history_messages,
+                    **history.model_dump(mode="json", exclude_none=True),
                     "chat_id": user_chat.id,
                     "status": user_chat.support_status,
                     "status_version": user_chat.status_version,
@@ -227,7 +233,7 @@ async def receive_customer_messages(
                 except ChatNotFound:
                     pass
 
-                await websocket.close()
+                await websocket.close(reason="chat closed")
                 return
 
             if action == WSMessageTypeEnum.MESSAGE and user_text.strip():

@@ -43,12 +43,30 @@
             </div>
 
             <div class="cw-pane" data-pane="support" hidden>
-                <div class="cw-body" data-role="support-body"></div>
-                <div class="cw-flow" data-role="support-flow" hidden></div>
-                <div class="cw-input-row">
-                    <input class="form-input" data-role="support-input" placeholder="Напишите сообщение…" maxlength="1000">
-                    <button class="btn" data-role="support-send" title="Отправить">➤</button>
-                    <button class="btn btn-ghost" data-role="support-close" title="Завершить чат">✕</button>
+                <div class="cw-pane" data-role="support-live">
+                    <div class="cw-support-nav">
+                        <button class="btn btn-ghost" data-role="support-history-open" type="button">История обращений</button>
+                    </div>
+                    <div class="cw-body" data-role="support-body" aria-label="Текущее обращение">
+                        <button class="btn btn-ghost" data-role="support-older" type="button" hidden>Ранние сообщения</button>
+                    </div>
+                    <div class="cw-flow" data-role="support-flow" hidden></div>
+                    <div class="cw-input-row">
+                        <input class="form-input" data-role="support-input" placeholder="Напишите сообщение…" maxlength="1000">
+                        <button class="btn" data-role="support-send" title="Отправить" disabled>➤</button>
+                        <button class="btn btn-ghost" data-role="support-close" title="Завершить чат" disabled>✕</button>
+                    </div>
+                </div>
+                <div class="cw-pane" data-role="support-history" hidden>
+                    <div class="cw-support-nav">
+                        <button class="btn btn-ghost" data-role="support-history-back" type="button">← В чат</button>
+                        <strong data-role="support-history-title">Завершённые обращения</strong>
+                    </div>
+                    <div class="cw-body" data-role="support-history-body"></div>
+                    <div class="cw-support-nav">
+                        <span class="form-hint" data-role="support-history-notice" role="status"></span>
+                        <button class="btn btn-ghost" data-role="support-history-more" type="button" hidden>Ещё обращения</button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -87,14 +105,24 @@
             body: $('[data-role="support-body"]'),
             input: $('[data-role="support-input"]'),
             send: $('[data-role="support-send"]'),
+            close: $('[data-role="support-close"]'),
+            older: $('[data-role="support-older"]'),
             flow: $('[data-role="support-flow"]'),
             status: { text: "офлайн", cls: "off" },
             loginShown: false,
             ws: null,
+            connecting: false,
+            ready: false,
+            closing: false,
+            reconnect: false,
+            retryTimer: null,
+            retryAttempt: 0,
             chatId: null,
             chatState: null,
             statusVersion: -1,
             seenMessages: new Set(),
+            beforeId: null,
+            historyView: null,
         },
     };
 
@@ -480,22 +508,15 @@
         pane.chatId = chat_id;
         pane.statusVersion = status_version;
         pane.chatState = status;
+        if (status === "closed") pane.reconnect = false;
         setStatus("support", ...states[status]);
         pane.body.querySelectorAll(".cw-order-help").forEach((button) => {
             button.hidden = status !== "bot";
         });
+        syncSupportControls();
     }
 
-    function addSupportMsg({ id, sender, content, action }, { system = false } = {}) {
-        const pane = panes.support;
-        if (system) {
-            addMsg(pane, "msg-system", content);
-            return;
-        }
-        if (id !== undefined) {
-            if (pane.seenMessages.has(id)) return;
-            pane.seenMessages.add(id);
-        }
+    function renderSupportMessage({ sender, content }) {
         const mine = sender === "user";
         const el = document.createElement("div");
         el.className = `msg ${mine ? "msg-user" : "msg-other"}`;
@@ -504,7 +525,14 @@
             el.innerHTML = `<div class="msg-sender">${esc(label)}</div>`;
         }
         el.appendChild(document.createTextNode(content));
-        pane.body.appendChild(el);
+        return el;
+    }
+
+    function addSupportMsg({ id, sender, content, action }, target = panes.support.body) {
+        const pane = panes.support;
+        if (pane.seenMessages.has(id)) return;
+        pane.seenMessages.add(id);
+        target.appendChild(renderSupportMessage({ sender, content }));
         if (sender === "bot" && action?.type === "choose_order") {
             const button = document.createElement("button");
             button.type = "button";
@@ -514,25 +542,83 @@
             button.addEventListener("click", () => showOrderPicker(pane, (orderId) => {
                 showHandoffPreview(pane, { orderId, description: action.description, topic: action.topic }, button);
             }, button));
-            el.after(button);
+            target.appendChild(button);
         }
-        scrollPane(pane);
+        if (target === pane.body) scrollPane(pane);
     }
 
-    function supportConnect(reload = false) {
+    function syncSupportControls() {
         const pane = panes.support;
-        if (pane.ws && pane.ws.readyState <= WebSocket.OPEN) {
-            if (!reload && pane.chatState !== "closed") return;
-            pane.ws.close();
-        }
+        const connected = pane.ready && !pane.closing && pane.chatState !== "closed";
+        const canStart = pane.chatState === "closed" && !pane.reconnect;
+        pane.send.disabled = pane.input.disabled || (!connected && !canStart);
+        pane.send.textContent = canStart ? "Начать" : "➤";
+        pane.send.title = canStart ? "Начать новое обращение" : "Отправить";
+        pane.close.disabled = !connected;
+        pane.older.hidden = pane.beforeId === null;
+    }
 
-        const proto = location.protocol === "https:" ? "wss" : "ws";
-        const ws = new WebSocket(`${proto}://${location.host}${API}/support/ws?token=${encodeURIComponent(getToken())}`);
-        pane.ws = ws;
+    function scheduleSupportReconnect() {
+        const pane = panes.support;
+        if (!pane.reconnect || pane.retryTimer !== null) return;
+        setStatus("support", "Восстанавливаем связь…", "off");
+        const delay = Math.min(1000 * 2 ** pane.retryAttempt, 30000);
+        pane.retryAttempt = Math.min(pane.retryAttempt + 1, 5);
+        pane.retryTimer = setTimeout(() => {
+            pane.retryTimer = null;
+            void supportConnect();
+        }, delay);
+    }
 
-        if (!pane.chatState || pane.chatState === "closed") {
-            setStatus("support", "Подключаемся…", "off");
+    async function supportConnect(reload = false) {
+        const pane = panes.support;
+        if (pane.connecting || (!reload && pane.ws?.readyState <= WebSocket.OPEN)) return;
+        clearTimeout(pane.retryTimer);
+        pane.retryTimer = null;
+        const previous = pane.ws;
+        pane.ws = null;
+        previous?.close();
+        pane.ready = false;
+        pane.closing = false;
+        pane.connecting = true;
+        pane.reconnect = true;
+        syncSupportControls();
+        if (pane.retryAttempt === 0) setStatus("support", "Подключаемся…", "off");
+
+        try {
+            const token = await refreshAccessToken();
+            if (!token) {
+                authed = false;
+                pane.reconnect = false;
+                setStatus("support", "Войдите в аккаунт", "off");
+                showLoginPrompt(pane);
+                return;
+            }
+            const proto = location.protocol === "https:" ? "wss" : "ws";
+            const params = new URLSearchParams({ token });
+            if (!reload && pane.chatState !== "closed" && pane.chatId !== null) {
+                params.set("resume_chat_id", pane.chatId);
+            }
+            const ws = new WebSocket(`${proto}://${location.host}${API}/support/ws?${params}`);
+            pane.ws = ws;
+            bindSupportSocket(ws);
+        } catch (error) {
+            if ([401, 403].includes(error.status)) {
+                pane.reconnect = false;
+                setStatus("support", "Требуется вход", "off");
+                showLoginPrompt(pane);
+            } else {
+                scheduleSupportReconnect();
+            }
+        } finally {
+            pane.connecting = false;
+            syncSupportControls();
         }
+    }
+
+    function bindSupportSocket(ws) {
+        const pane = panes.support;
+        const connectTimeout = setTimeout(() => ws.close(), 15000);
 
         ws.onmessage = (e) => {
             if (pane.ws !== ws) return;
@@ -540,15 +626,20 @@
             try { payload = JSON.parse(e.data); } catch { return; }
 
             switch (payload.type) {
-                case "history":
-                    pane.body.innerHTML = "";
+                case "history": {
+                    clearTimeout(connectTimeout);
+                    pane.retryAttempt = 0;
+                    pane.ready = true;
+                    pane.beforeId = payload.data.next_before_id ?? null;
+                    pane.body.replaceChildren(pane.older);
                     pane.seenMessages.clear();
-                    applySupportStatus(payload.data ?? {});
-                    (payload.data?.messages ?? []).forEach((m) => addSupportMsg(m));
-                    if (!pane.body.children.length) {
-                        addSupportMsg({ content: "Задайте вопрос о доставке, оплате или возврате." }, { system: true });
+                    applySupportStatus(payload.data);
+                    for (const message of payload.data.messages) addSupportMsg(message);
+                    if (!payload.data.messages.length) {
+                        addMsg(pane, "msg-system", "Задайте вопрос о доставке, оплате или возврате.");
                     }
                     break;
+                }
                 case "message":
                     addSupportMsg(payload.data ?? {});
                     if (payload.data?.sender !== "user" && (!isOpen || activeTab !== "support")) fabDot.hidden = false;
@@ -558,7 +649,7 @@
                     if (!isOpen || activeTab !== "support") fabDot.hidden = false;
                     break;
                 case "system":
-                    addSupportMsg({ content: String(payload.data ?? "") }, { system: true });
+                    addMsg(pane, "msg-system", String(payload.data ?? ""));
                     break;
                 case "error":
                     toast(String(payload.data ?? "Ошибка чата"), "error");
@@ -566,22 +657,135 @@
             }
         };
 
-        ws.onclose = () => {
-            if (pane.ws !== ws || ["queued", "assigned", "closed"].includes(pane.chatState)) return;
-            setStatus("support", "Нет соединения", "off");
+        ws.onclose = (event) => {
+            clearTimeout(connectTimeout);
+            if (pane.ws !== ws) return;
+            pane.ws = null;
+            pane.ready = false;
+            pane.closing = false;
+            if (event.code === 1000 && event.reason === "chat closed") {
+                applySupportStatus({ status: "closed", status_version: pane.statusVersion });
+            } else if (event.code === 1008 && event.reason === "connected from another device") {
+                pane.reconnect = false;
+                setStatus("support", "Чат открыт в другом окне", "off");
+            } else {
+                scheduleSupportReconnect();
+            }
+            syncSupportControls();
         };
     }
 
     function supportSend() {
         const pane = panes.support;
-        const text = pane.input.value.trim();
-        if (!text) return;
-        if (pane.ws?.readyState !== WebSocket.OPEN || pane.chatState === "closed") {
-            supportConnect();
+        if (pane.chatState === "closed" && !pane.reconnect) {
+            void supportConnect(true);
             return;
         }
+        const text = pane.input.value.trim();
+        if (!text || pane.send.disabled || pane.ws?.readyState !== WebSocket.OPEN) return;
         pane.ws.send(text);
         pane.input.value = "";
+    }
+
+    function fetchSupportMessages(chatId, beforeId) {
+        const query = beforeId === null ? "" : `?before_id=${encodeURIComponent(beforeId)}`;
+        return apiFetch(`/support/chats/${chatId}/messages${query}`, { auth: "required" });
+    }
+
+    async function loadOlderSupportMessages() {
+        const pane = panes.support;
+        const { ws, chatId, beforeId } = pane;
+        if (pane.older.disabled || beforeId === null) return;
+        pane.older.disabled = true;
+        try {
+            const page = await fetchSupportMessages(chatId, beforeId);
+            if (pane.ws !== ws || pane.chatId !== chatId || pane.beforeId !== beforeId) return;
+            const content = document.createDocumentFragment();
+            for (const message of page.messages) addSupportMsg(message, content);
+            const oldHeight = pane.body.scrollHeight;
+            const oldTop = pane.body.scrollTop;
+            pane.older.after(content);
+            pane.beforeId = page.next_before_id;
+            syncSupportControls();
+            pane.body.scrollTop = oldTop + pane.body.scrollHeight - oldHeight;
+        } catch (error) {
+            toast(error.message, "error");
+        } finally {
+            pane.older.disabled = false;
+        }
+    }
+
+    function showSupportHistory(chatId = null, title = "Завершённые обращения") {
+        const pane = panes.support;
+        pane.historyView = { chatId, beforeId: null };
+        $('[data-role="support-live"]').hidden = true;
+        $('[data-role="support-history"]').hidden = false;
+        $('[data-role="support-history-back"]').textContent = chatId === null ? "← В чат" : "← К обращениям";
+        $('[data-role="support-history-title"]').textContent = title;
+        $('[data-role="support-history-body"]').replaceChildren();
+        $('[data-role="support-history-back"]').focus();
+        void loadSupportHistory();
+    }
+
+    async function loadSupportHistory() {
+        const pane = panes.support;
+        const view = pane.historyView;
+        const body = $('[data-role="support-history-body"]');
+        const notice = $('[data-role="support-history-notice"]');
+        const more = $('[data-role="support-history-more"]');
+        more.hidden = true;
+        notice.textContent = "Загружаем историю…";
+        try {
+            if (view.chatId === null) {
+                const query = view.beforeId === null ? "" : `?before_id=${encodeURIComponent(view.beforeId)}`;
+                const page = await apiFetch(`/support/history${query}`, { auth: "required" });
+                if (pane.historyView !== view) return;
+                for (const chat of page.chats) {
+                    const button = document.createElement("button");
+                    const date = new Date(chat.closed_at).toLocaleDateString("ru-RU");
+                    button.type = "button";
+                    button.className = "btn btn-ghost";
+                    button.textContent = `Обращение №${chat.id} · ${date}`;
+                    button.addEventListener("click", () => showSupportHistory(chat.id, button.textContent));
+                    body.appendChild(button);
+                }
+                view.beforeId = page.next_before_id;
+                notice.textContent = body.children.length ? "" : "Завершённых обращений пока нет.";
+                more.textContent = "Ещё обращения";
+            } else {
+                const page = await fetchSupportMessages(view.chatId, view.beforeId);
+                if (pane.historyView !== view) return;
+                const older = view.beforeId !== null;
+                const oldHeight = body.scrollHeight;
+                const oldTop = body.scrollTop;
+                body.prepend(...page.messages.map(renderSupportMessage));
+                body.scrollTop = older ? oldTop + body.scrollHeight - oldHeight : body.scrollHeight;
+                view.beforeId = page.next_before_id;
+                notice.textContent = body.children.length ? "" : "В этом обращении нет сообщений.";
+                more.textContent = "Ранние сообщения";
+            }
+            more.hidden = view.beforeId === null;
+        } catch (error) {
+            if (pane.historyView !== view) return;
+            notice.textContent = error.message;
+            more.textContent = "Повторить";
+            more.hidden = false;
+        }
+    }
+
+    function leaveSupportHistory() {
+        if (panes.support.historyView.chatId !== null) {
+            showSupportHistory();
+            return;
+        }
+        hideSupportHistory();
+        $('[data-role="support-history-open"]').focus();
+    }
+
+    function hideSupportHistory() {
+        panes.support.historyView = null;
+        $('[data-role="support-history"]').hidden = true;
+        $('[data-role="support-live"]').hidden = false;
     }
 
     /* ---------- вкладки и открытие/закрытие ---------- */
@@ -612,7 +816,14 @@
                 return false;
             }
             if (tab !== activeTab || !isOpen) return false;
-            if (tab === "support") supportConnect(reloadSupport);
+            if (tab === "support") {
+                if (reloadSupport) hideSupportHistory();
+                if (reloadSupport || pane.chatState !== "closed") void supportConnect(reloadSupport);
+                if (pane.historyView) {
+                    $('[data-role="support-history-back"]').focus();
+                    return true;
+                }
+            }
             if (tab === "agent") await ensureAgentLimit();
             if (tab !== activeTab || !isOpen) return false;
             if (pane.flow.hidden) pane.input.focus();
@@ -655,6 +866,7 @@
                     void agentSend({ orderId });
                 });
             } else if (action === "operator") {
+                hideSupportHistory();
                 showHandoffPreview(pane, { cancelLabel: "Задать вопрос боту" });
             }
         });
@@ -668,16 +880,24 @@
     });
 
     panes.support.send.addEventListener("click", supportSend);
+    panes.support.older.addEventListener("click", loadOlderSupportMessages);
     panes.support.input.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && !e.isComposing) supportSend();
     });
 
-    $('[data-role="support-close"]').addEventListener("click", () => {
+    panes.support.close.addEventListener("click", () => {
         const pane = panes.support;
-        if (pane.ws?.readyState === WebSocket.OPEN) {
-            pane.ws.send(JSON.stringify({ action: "close" }));
-            addSupportMsg({ content: "Чат закрыт" }, { system: true });
-        }
+        if (pane.close.disabled || pane.ws?.readyState !== WebSocket.OPEN) return;
+        pane.ws.send(JSON.stringify({ action: "close" }));
+        pane.closing = true;
+        syncSupportControls();
+    });
+
+    $('[data-role="support-history-open"]').addEventListener("click", () => showSupportHistory());
+    $('[data-role="support-history-back"]').addEventListener("click", leaveSupportHistory);
+    $('[data-role="support-history-more"]').addEventListener("click", loadSupportHistory);
+    window.addEventListener("online", () => {
+        if (panes.support.retryTimer !== null) void supportConnect();
     });
 
     document.addEventListener("keydown", (e) => {

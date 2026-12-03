@@ -14,6 +14,7 @@ from app.support.api.responses.chat import ChatRead
 from app.support.db.sqlalchemy.repositories.chat import ChatSQLAlchemyRepository
 from app.support.db.sqlalchemy.repositories.chat_messages import ChatMsgSQLAlchemyRepository
 from app.support.models import EscalationReason
+from app.support.services.chat.close import close_chat
 from app.support.services.chat.customer_activity import CustomerChatActivity
 from app.support.usecase.bot_answer import BotAnswerUC
 from app.support.usecase.escalation import ChatEscalationUC
@@ -50,12 +51,12 @@ async def test_faq_order_guidance_and_explicit_operator_request_share_one_chat(
     await support.handle_customer_message(user_id, faq_question)
     await support.handle_customer_message(user_id, action_request)
 
-    history = await ChatMessagesFilterQH(messages).get_customer_chat_history(
-        user_id, active_chat_id=chat_id
+    history = await ChatMessagesFilterQH(messages).get_customer_chat_messages(
+        user_id, chat_id, allow_actions=True,
     )
-    assert [message["sender"] for message in history] == ["user", "bot", "user", "bot"]
-    assert history[1]["content"] == FAQ_DATA[0]["answer"]
-    assert history[3]["action"]["topic"] == "return"
+    assert [message.sender for message in history.messages] == ["user", "bot", "user", "bot"]
+    assert history.messages[1].content == FAQ_DATA[0]["answer"]
+    assert history.messages[3].action["topic"] == "return"
     assert ChatRead.model_validate(await chats.get_by_id(chat_id)).support_status == "bot"
     await db_session.commit()
 
@@ -70,7 +71,8 @@ async def test_faq_order_guidance_and_explicit_operator_request_share_one_chat(
 
 
 @pytest.mark.asyncio
-async def test_bot_rechecks_committed_queue_state_after_vector_search(engine, setup_db):
+@pytest.mark.parametrize("final_state", ["queued", "assigned", "closed"])
+async def test_bot_rechecks_chat_state_after_vector_search(engine, setup_db, final_state):
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     suffix = uuid4().hex
 
@@ -78,14 +80,19 @@ async def test_bot_rechecks_committed_queue_state_after_vector_search(engine, se
         user = UserModel(username=f"support-{suffix}", email=f"support-{suffix}@example.test")
         session.add(user)
         await session.flush()
-        chat_id = (await ChatSQLAlchemyRepository(session).get_or_create_by_customer_id(user.id)).id
+        chat = await ChatSQLAlchemyRepository(session).get_or_create_by_customer_id(user.id)
+        chat_id, initial_activity = chat.id, chat.last_message_at
         user_id = user.id
 
     async def embed(_message):
         async with sessions.begin() as session:
-            await ChatSQLAlchemyRepository(session).enqueue(
-                chat_id, EscalationReason.OPERATOR_REQUEST, "Запрос оператора"
-            )
+            chats = ChatSQLAlchemyRepository(session)
+            if final_state == "closed":
+                close_chat(await chats.get_by_is_not_closed(chat_id, for_update=True))
+            else:
+                await chats.enqueue(chat_id, EscalationReason.OPERATOR_REQUEST, "Запрос оператора")
+                if final_state == "assigned":
+                    await chats.assign_queued_chat(chat_id, user_id)
         return [0.1, 0.2]
 
     pubsub = AsyncMock(spec=RedisPubsub)
@@ -100,7 +107,12 @@ async def test_bot_rechecks_committed_queue_state_after_vector_search(engine, se
                 embedder=SimpleNamespace(embed=embed),
             )
             await bot.generate("Каковы ваши правила по оптовым покупкам?", chat_id=chat_id)
-            assert not await bot.message_repository.get_list_by_chat_and_customer_id(user_id)
+            assert not await bot.message_repository.get_customer_messages(
+                user_id, chat_id, before_id=None, limit=1,
+            )
+            chat = await bot.chat_repository.get_by_id(chat_id)
+            assert ChatRead.model_validate(chat).support_status == final_state
+            assert chat.last_message_at == initial_activity
             pubsub.publish.assert_not_awaited()
     finally:
         async with sessions.begin() as session:
