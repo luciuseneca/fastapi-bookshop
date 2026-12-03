@@ -170,7 +170,9 @@ async def support_chat_customer_ws(
             chat_filter_qh = await request_container.get(ChatFilterQH)
             chat_messages_filter_qh = await request_container.get(ChatMessagesFilterQH)
             user_chat = await chat_filter_qh.get_chat(chat_id)
-            history_messages = await chat_messages_filter_qh.get_customer_chat_history(user_id=user_id)
+            history_messages = await chat_messages_filter_qh.get_customer_chat_history(
+                user_id=user_id, active_chat_id=chat_id
+            )
 
         if user_chat is None:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=ChatNotFound.msg)

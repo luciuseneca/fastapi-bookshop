@@ -347,7 +347,7 @@
         void loadOrders();
     }
 
-    function showHandoffPreview(pane, { orderId, description = "" }, trigger) {
+    function showHandoffPreview(pane, { orderId, description = "", topic, cancelLabel }, trigger) {
         const form = document.createElement("form");
         form.innerHTML = `
             <div class="cw-flow-head"><strong data-role="handoff-title"></strong>
@@ -366,6 +366,7 @@
         const notice = form.querySelector('[role="status"]');
         const requestId = globalThis.crypto?.randomUUID?.();
         form.querySelector('[data-role="handoff-title"]').textContent = orderId ? `Заказ №${orderId}` : "Сообщение оператору";
+        if (cancelLabel) cancel.textContent = cancelLabel;
         input.value = description;
         input.focus();
 
@@ -386,7 +387,7 @@
                 const result = await apiFetch("/support/handoff", {
                     auth: "required",
                     method: "POST",
-                    json: { order_id: orderId, description: text, request_id: requestId },
+                    json: { order_id: orderId, description: text, request_id: requestId, topic },
                 });
                 close({ restoreFocus: false });
                 applySupportStatus({
@@ -422,9 +423,12 @@
         pane.statusVersion = status_version;
         pane.chatState = status;
         setStatus("support", ...states[status]);
+        pane.body.querySelectorAll(".cw-order-help").forEach((button) => {
+            button.hidden = status !== "bot";
+        });
     }
 
-    function addSupportMsg({ id, sender, content }, { system = false } = {}) {
+    function addSupportMsg({ id, sender, content, action }, { system = false } = {}) {
         const pane = panes.support;
         if (system) {
             addMsg(pane, "msg-system", content);
@@ -443,6 +447,17 @@
         }
         el.appendChild(document.createTextNode(content));
         pane.body.appendChild(el);
+        if (sender === "bot" && action?.type === "choose_order") {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "btn btn-ghost cw-handoff-action cw-order-help";
+            button.textContent = "Выбрать заказ";
+            button.hidden = pane.chatState !== "bot";
+            button.addEventListener("click", () => showOrderPicker(pane, (orderId) => {
+                showHandoffPreview(pane, { orderId, description: action.description, topic: action.topic }, button);
+            }, button));
+            el.after(button);
+        }
         scrollPane(pane);
     }
 
@@ -582,7 +597,7 @@
                     void agentSend(orderId);
                 });
             } else if (action === "operator") {
-                showHandoffPreview(pane, {});
+                showHandoffPreview(pane, { cancelLabel: "Задать вопрос боту" });
             }
         });
     });

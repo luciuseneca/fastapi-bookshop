@@ -14,11 +14,12 @@ from app.support.dto.events.customer_msg import ChatCustomerMsgEVT
 from app.support.models import ChatMessageModel, ChatMessageSender, EscalationReason
 from app.support.services.chat.customer_activity import CustomerChatActivity
 from app.support.services.chat.escalation import detect_chat_escalation
+from app.support.services.chat.faq import find_faq_answer
+from app.support.services.chat.order_help import detect_order_help
 
 
 _ESCALATION_TOPICS = {
     EscalationReason.OPERATOR_REQUEST: "Запрос оператора",
-    EscalationReason.COMPLEX_CASE: "Сложный вопрос",
     EscalationReason.PROFANITY: "Обращение в поддержку",
 }
 
@@ -47,6 +48,7 @@ class ChatEscalationUC:
         await self._activity.touch(user_id)
 
         status_version = None
+        bot_data = None
         fetch_faq = False
 
         async with self._transaction:
@@ -71,7 +73,26 @@ class ChatEscalationUC:
                         chat_id, reason, _ESCALATION_TOPICS[reason]
                     )
                 else:
-                    fetch_faq = True
+                    answer = find_faq_answer(user_text)
+                    order_help = detect_order_help(user_text) if answer is None else None
+                    if order_help is not None:
+                        answer = order_help.content
+
+                    if answer is None:
+                        fetch_faq = True
+                    else:
+                        bot_message = await self.message_repository.save(ChatMessageModel(
+                            chat_id=chat_id,
+                            sender=ChatMessageSender.BOT,
+                            content=answer,
+                        ))
+                        bot_data = {
+                            "id": bot_message.id,
+                            "sender": ChatMessageSender.BOT,
+                            "content": answer,
+                        }
+                        if order_help is not None:
+                            bot_data["action"] = order_help.action()
 
             await self.chat_repository.update_last_message_at(chat_id=chat_id)
 
@@ -86,6 +107,11 @@ class ChatEscalationUC:
             await self.redis_pubsub.publish(channel, {
                 WSMessageKeysEnum.TYPE: WSMessageTypeEnum.STATUS,
                 "data": {"status": "queued", "status_version": status_version},
+            })
+        elif bot_data is not None:
+            await self.redis_pubsub.publish(channel, {
+                WSMessageKeysEnum.TYPE: WSMessageTypeEnum.MESSAGE,
+                "data": bot_data,
             })
         elif fetch_faq:
             event = ChatCustomerMsgEVT(chat_id=chat_id, message=user_text)

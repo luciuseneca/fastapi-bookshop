@@ -1,4 +1,3 @@
-import aiohttp
 from dishka import (
     Provider,
     provide,
@@ -128,7 +127,7 @@ class ChatMsgProvider(Provider):
         transaction: SQLAlchemyTransaction,
         redis_pubsub: RedisPubsub,
         faq_qdrant_repository: BaseQdrantREPO,
-        http_client: aiohttp.ClientSession,
+        embedder: OllamaEmbedder,
     ) -> BotAnswerUC:
         return BotAnswerUC(
             chat_repository=chat_repository,
@@ -136,7 +135,7 @@ class ChatMsgProvider(Provider):
             redis_pubsub=redis_pubsub,
             faq_qdrant_repository=faq_qdrant_repository,
             transaction=transaction,
-            http_client=http_client,
+            embedder=embedder,
         )
     
 

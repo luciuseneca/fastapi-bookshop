@@ -30,8 +30,8 @@ async def start_consumer(container: AsyncContainer):
                             user_message=event.message,
                             chat_id=event.chat_id,
                         )
-                except Exception:
-                    logger.exception("Failed to process LLM bot answer message")
+                except Exception as error:
+                    logger.warning("Failed to process support FAQ message (%s)", type(error).__name__)
 
 
 async def main():
