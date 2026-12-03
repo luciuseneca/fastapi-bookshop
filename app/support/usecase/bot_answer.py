@@ -30,19 +30,19 @@ class BotAnswerUC:
         self.faq_qdrant_repository = faq_qdrant_repository
         self._http_client = http_client
 
-    async def generate(self, user_message: str, chat_id: int) -> str:
+    async def generate(self, user_message: str, chat_id: int) -> None:
         query_vector = await get_embedding(
             text=user_message,
             embedding_model=BGE_M3_EMBEDDING_MODEL,
             http_client=self._http_client,
         )
-        
+
         context = await self.faq_qdrant_repository.get_context(query_vector)
         answer = ""
 
         if context:
             prompt = LLM_FAQ_PROMPT.format(
-                context=context, 
+                context=context,
                 user_message=user_message
             )
 
@@ -52,18 +52,21 @@ class BotAnswerUC:
             )
         else:
             answer = LLM_FAILED
-        
-        bot_message = ChatMessageModel(
-            chat_id=chat_id,
-            sender=ChatMessageSender.BOT,
-            content=answer,
-        )
 
-        await self.message_repository.save(bot_message)
-        await self.chat_repository.update_last_message_at(chat_id=chat_id)
-        await self._transaction.commit()
+        async with self._transaction:
+            chat = await self.chat_repository.get_by_is_not_closed(chat_id, for_update=True)
+            if chat is None or chat.queued_at is not None or chat.manager_id is not None:
+                return
+
+            message = await self.message_repository.save(ChatMessageModel(
+                chat_id=chat_id,
+                sender=ChatMessageSender.BOT,
+                content=answer,
+            ))
+            message_id = message.id
+            await self.chat_repository.update_last_message_at(chat_id=chat_id)
 
         await self.redis_pubsub.publish(schat_channel(chat_id), {
             WSMessageKeysEnum.TYPE: WSMessageTypeEnum.MESSAGE,
-            "data": {"sender": "bot", "content": answer}
+            "data": {"id": message_id, "sender": ChatMessageSender.BOT, "content": answer},
         })

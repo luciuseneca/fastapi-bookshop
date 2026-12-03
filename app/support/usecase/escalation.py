@@ -1,6 +1,5 @@
-from typing import Optional
 from app.core.config.support.rabbitmq.routing_keys import LLM_QUEUE
-from app.core.config.support.redis.cache.customer_schat import SCHAT_CACHE_TTL, customer_chat_cache_key
+from app.core.config.support.redis.cache.customer_schat import customer_chat_cache_key
 from app.core.config.support.redis.keys.rate_limit_schat import (
     RATE_LIMIT_MSG_SCHAT_MAX,
     RATE_LIMIT_MSG_SCHAT_TTL,
@@ -14,20 +13,26 @@ from app.core.config.support.redis.keys.rate_limit_schat import (
 from app.core.config.support.redis.pubsub import schat_channel
 from app.core.config.support.redis.keys.schat_active_msg import CUSTOMER_ACTIVE_MSG_SCHAT_TLL, customer_active_msg_chat_key
 from app.shared.service.infrastructure.base import is_exists
-from app.shared.db.redis import redis_cache
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.service.infrastructure.rabbitmq.producer import publish_rmq
 from app.shared.service.infrastructure.redis.clients import RedisClient
 from app.shared.service.infrastructure.redis.pubsub import RedisPubsub
-from app.support.api.responses.chat import ChatRead
 from app.support.api.responses.websoket import WSMessageKeysEnum, WSMessageTypeEnum
 from app.support.db.sqlalchemy.repositories.chat import ChatSQLAlchemyRepository
 from app.support.db.sqlalchemy.repositories.chat_messages import ChatMsgSQLAlchemyRepository
 from app.support.exceptions.chat import ChatNotFound
-from app.support.exceptions.message import SChatCustomerMuted, TooManySChatMessages
 from app.support.dto.events.customer_msg import ChatCustomerMsgEVT
-from app.support.models import ChatMessageModel, ChatMessageSender
-from app.support.services.chat.escalation import chat_is_escalated, detect_chat_escalation
+from app.support.models import ChatMessageModel, ChatMessageSender, EscalationReason
+from app.support.exceptions.message import SChatCustomerMuted, TooManySChatMessages
+from app.support.services.chat.escalation import detect_chat_escalation
+
+
+_ESCALATION_TOPICS = {
+    EscalationReason.OPERATOR_REQUEST: "Запрос оператора",
+    EscalationReason.COMPLEX_CASE: "Сложный вопрос",
+    EscalationReason.PROFANITY: "Обращение в поддержку",
+}
+
 
 class ChatEscalationUC:
     def __init__(
@@ -38,7 +43,7 @@ class ChatEscalationUC:
         chat_repository: ChatSQLAlchemyRepository,
         message_repository: ChatMsgSQLAlchemyRepository,
     ):
-        self.redis_keyspace=redis_keyspace
+        self.redis_keyspace = redis_keyspace
         self.redis_pubsub = redis_pubsub
         self.message_repository = message_repository
         self.chat_repository = chat_repository
@@ -51,19 +56,6 @@ class ChatEscalationUC:
             ex=CUSTOMER_ACTIVE_MSG_SCHAT_TLL,
         )
 
-    async def _check_escalation(self, chat: ChatRead, user_text: str) -> bool:
-        escalation_reason = detect_chat_escalation(user_text)
-
-        if escalation_reason and not chat_is_escalated(chat):
-            await self.chat_repository.update_escalation_reason(
-                chat_id=chat.id,
-                reason=escalation_reason,
-            )
-            chat.escalation_reason = escalation_reason
-            return True
-
-        return False
-    
     async def _register_spam_violation(self, user_id: int) -> None:
         key = schat_violations_key(user_id)
 
@@ -94,50 +86,54 @@ class ChatEscalationUC:
         if count > RATE_LIMIT_MSG_SCHAT_MAX:
             await self._register_spam_violation(user_id)
             raise TooManySChatMessages()
-    
-    @redis_cache(key_builder=customer_chat_cache_key, ttl=SCHAT_CACHE_TTL, response_model=ChatRead)
-    async def __customer_chat(self, user_id: int) -> Optional[ChatRead]:
-        chat = await is_exists(
-            self.chat_repository.get_by_customer_id(user_id=user_id),
-            ChatNotFound(),
-        )
-        return ChatRead.model_validate(chat)
-    
-    async def handle_customer_message(self, user_id: int, user_text: str) -> None:
-        await self._check_customer_antispam(user_id=user_id)
 
-        chat = await self.__customer_chat(user_id)
+    async def handle_customer_message(
+        self, user_id: int, user_text: str, *, expected_chat_id: int | None = None,
+    ) -> None:
+        await self._check_customer_antispam(user_id)
         await self._touch_chat_idle(user_id)
 
-        message = ChatMessageModel(
-            chat_id=chat.id,
-            sender=ChatMessageSender.CUSTOMER,
-            content=user_text
-        )
-        await self.message_repository.save(message)
-        await self.chat_repository.update_last_message_at(chat_id=chat.id)
-        
-        escalated = await self._check_escalation(chat, user_text)
+        status_version = None
+        fetch_faq = False
 
-        await self._transaction.commit()
+        async with self._transaction:
+            chat = await is_exists(
+                self.chat_repository.get_by_customer_id(user_id, for_update=True),
+                ChatNotFound(),
+            )
+            if expected_chat_id is not None and chat.id != expected_chat_id:
+                raise ChatNotFound()
+            chat_id = chat.id
+            message = await self.message_repository.save(ChatMessageModel(
+                chat_id=chat_id,
+                sender=ChatMessageSender.CUSTOMER,
+                content=user_text,
+            ))
+            message_id = message.id
 
-        await self.redis_pubsub.publish(schat_channel(chat.id), {
+            if chat.queued_at is None and chat.manager_id is None:
+                reason = detect_chat_escalation(user_text)
+                if reason is not None:
+                    status_version = await self.chat_repository.enqueue(
+                        chat_id, reason, _ESCALATION_TOPICS[reason]
+                    )
+                else:
+                    fetch_faq = True
+
+            await self.chat_repository.update_last_message_at(chat_id=chat_id)
+
+        channel = schat_channel(chat_id)
+        await self.redis_pubsub.publish(channel, {
             WSMessageKeysEnum.TYPE: WSMessageTypeEnum.MESSAGE,
-            "data": {
-                "sender": "user",
-                "content": user_text
-            }
+            "data": {"id": message_id, "sender": ChatMessageSender.CUSTOMER, "content": user_text},
         })
 
-        if escalated:
+        if status_version is not None:
             await self.redis_keyspace.key.remove(customer_chat_cache_key(user_id))
-
-            await self.redis_pubsub.publish(schat_channel(chat.id), {
-                WSMessageKeysEnum.TYPE: WSMessageTypeEnum.SYSTEM,
-                "data": "chat has been transferred to the operator"
+            await self.redis_pubsub.publish(channel, {
+                WSMessageKeysEnum.TYPE: WSMessageTypeEnum.STATUS,
+                "data": {"status": "queued", "status_version": status_version},
             })
-
-        # бот отвечает только пока чат не передан оператору
-        if not chat_is_escalated(chat) and not chat.manager_id:
-            event = ChatCustomerMsgEVT(chat_id=chat.id, message=user_text)
+        elif fetch_faq:
+            event = ChatCustomerMsgEVT(chat_id=chat_id, message=user_text)
             await publish_rmq(event=event, routing_key=LLM_QUEUE)

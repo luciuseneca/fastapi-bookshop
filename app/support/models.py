@@ -21,6 +21,7 @@ from sqlalchemy.orm import (
 from app.core.db.models.base import Base
 from app.core.db.models.mixins import IDMixin, TimestampMixin
 
+
 class ChatMessageSender(str, Enum):
     CUSTOMER = "user"
     BOT = "bot"
@@ -69,6 +70,10 @@ class ChatModel(Base, IDMixin, TimestampMixin):
         nullable=True,
     )
 
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    queue_topic: Mapped[str | None] = mapped_column(String(120))
+    status_version: Mapped[int] = mapped_column(server_default=text("0"))
+
     closed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
@@ -97,6 +102,10 @@ class ChatModel(Base, IDMixin, TimestampMixin):
             "(is_closed = false) OR (closed_at IS NOT NULL)",
             name="closed_at_required_if_closed",
         ),
+        CheckConstraint(
+            "(queued_at IS NULL) = (queue_topic IS NULL)",
+            name="chat_queue_fields_together",
+        ),
     )
 
 
@@ -109,10 +118,13 @@ Index(
 
 Index(
     "ix_chat_escalation_queue",
-    ChatModel.is_closed,
-    ChatModel.escalation_reason,
-    ChatModel.manager_id,
-    ChatModel.last_message_at
+    ChatModel.queued_at,
+    ChatModel.id,
+    postgresql_where=(
+        ChatModel.is_closed.is_(False)
+        & ChatModel.manager_id.is_(None)
+        & ChatModel.queued_at.is_not(None)
+    ),
 )
 
 

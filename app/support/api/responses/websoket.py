@@ -7,6 +7,7 @@ class WSMessageKeysEnum(str, Enum):
 class WSMessageTypeEnum(str, Enum):
     HISTORY = "history"
     MESSAGE = "message"
+    STATUS = "status"
     SYSTEM = "system"
     ERROR = "error"
 

@@ -7,6 +7,7 @@ from pydantic import (
 )
 
 class ChatMessageSchema(BaseModel):
+    id: int
     sender: str
     content: str
     created_at: datetime

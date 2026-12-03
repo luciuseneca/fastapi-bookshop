@@ -1,6 +1,7 @@
 import asyncio
 import json
 import uuid
+from collections.abc import AsyncIterator
 
 from dishka import AsyncContainer, FromDishka
 from dishka.integrations.fastapi import inject
@@ -22,7 +23,6 @@ from app.user.api.responses.jwt.access import JwtAccessTokenRESP
 from app.user.db.postgres.models import UserModel
 from app.core.config.user.jwt.roles import AUTHORIZED_MANAGER, AUTHORIZED_CUSTOMER
 from app.core.config.shared.redis.pubsub.listen_expired_keys import LISTEN_EXPIRED_KEYS_CHANNEL
-from app.core.config.support.redis.cache.customer_schat import chat_schat_cache_key, customer_chat_cache_key
 from app.core.config.support.redis.keys.schat_active_msg import customer_active_msg_chat_key
 from app.core.config.support.redis.keys.schat_manager_lock import SCHAT_MANAGER_LOCK_TTL, schat_manager_lock_key
 from app.core.config.support.redis.pubsub import schat_channel, schat_customer_kick_channel
@@ -43,12 +43,11 @@ from app.support.api.responses.websoket import (
     WSMessageKeysEnum,
     WSMessageTypeEnum,
 )
+from app.support.db.sqlalchemy.repositories.chat import ChatSQLAlchemyRepository
 from app.support.exceptions.chat import ChatNotFound
 from app.support.exceptions.manager import (
-    ManagerAlreadyAssigned,
     ManagerAlreadyConnected,
     ManagerNotAssigned,
-    ManagerNotFound,
 )
 from app.support.exceptions.message import SChatCustomerMuted, TooManySChatMessages
 from app.support.service import ManagerChatService, ManagerReplyTemplateService
@@ -82,15 +81,11 @@ async def write_messages_to_chat(
     user_kick_channel: str,
     chat_session_id: str,
     chat_active_time_key: str,
-    redis_pubsub: RedisPubsub,
+    messages: AsyncIterator[dict],
     websocket: WebSocket,
 ):
     try:
-        async for message in redis_pubsub.subscribe(
-            chat_channel,
-            user_kick_channel,
-            LISTEN_EXPIRED_KEYS_CHANNEL,
-        ):
+        async for message in messages:
             channel = message["channel"]
             data = message["data"]
 
@@ -122,12 +117,11 @@ async def write_messages_to_chat(
 
 
 async def write_messages_to_manager_chat(
-    redis_pubsub: RedisPubsub,
+    messages: AsyncIterator[dict],
     websocket: WebSocket,
-    chat_channel: str,
 ):
     try:
-        async for message in redis_pubsub.subscribe(chat_channel):
+        async for message in messages:
             data = message["data"]
 
             if websocket.client_state != WebSocketState.CONNECTED:
@@ -157,86 +151,94 @@ async def support_chat_customer_ws(
     user_id = int(user.sub)
     chat_session_id = str(uuid.uuid4())
 
-    await redis_pubsub.publish(
-        schat_customer_kick_channel(user_id),
-        chat_session_id,
-    )
-
     await websocket.accept()
 
     async with container() as request_container:
         chat_filter_qh = await request_container.get(ChatFilterQH)
-        chat_messages_filter_qh = await request_container.get(ChatMessagesFilterQH)
-
         user_chat = await chat_filter_qh.get_or_create_customer_chat(user_id=user_id)
-        history_messages = await chat_messages_filter_qh.get_customer_chat_history(
-            user_id=user_id
-        )
         chat_id = user_chat.id
+
+    chat_channel = schat_channel(chat_id)
+    kick_channel = schat_customer_kick_channel(user_id)
+    async with redis_pubsub.subscription(chat_channel, kick_channel, LISTEN_EXPIRED_KEYS_CHANNEL) as messages:
+        await redis_pubsub.publish(kick_channel, chat_session_id)
+
+        async with container() as request_container:
+            chat_filter_qh = await request_container.get(ChatFilterQH)
+            chat_messages_filter_qh = await request_container.get(ChatMessagesFilterQH)
+            user_chat = await chat_filter_qh.get_chat(chat_id)
+            history_messages = await chat_messages_filter_qh.get_customer_chat_history(user_id=user_id)
+
+        if user_chat is None:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=ChatNotFound.msg)
+            return
 
         await websocket.send_text(
             to_json({
                 WSMessageKeysEnum.TYPE: WSMessageTypeEnum.HISTORY,
-                "data": {"messages": history_messages},
+                "data": {
+                    "messages": history_messages,
+                    "chat_id": user_chat.id,
+                    "status": user_chat.support_status,
+                    "status_version": user_chat.status_version,
+                },
             })
         )
 
-    task = asyncio.create_task(write_messages_to_chat(
-        websocket=websocket,
-        chat_channel=schat_channel(chat_id),
-        user_kick_channel=schat_customer_kick_channel(user_id),
-        chat_active_time_key=customer_active_msg_chat_key(user_id=user_id),
-        chat_session_id=chat_session_id,
-        redis_pubsub=redis_pubsub,
-    ))
+        task = asyncio.create_task(write_messages_to_chat(
+            websocket=websocket,
+            chat_channel=chat_channel,
+            user_kick_channel=kick_channel,
+            chat_active_time_key=customer_active_msg_chat_key(user_id=user_id),
+            chat_session_id=chat_session_id,
+            messages=messages,
+        ))
 
-    try:
-        while True:
-            user_text = await websocket.receive_text()
-            action = extract_ws_action(user_text)
-
-            async with container() as request_container:
-                if action == WSMessageActionEnum.CLOSE:
-                    close_chat_uc = await request_container.get(CloseChatUC)
-
-                    try:
-                        await close_chat_uc.by_customer(user_id=user_id)
-                    except ChatNotFound:
-                        pass
-
-                    await websocket.close()
-                    break
-
-                elif action == WSMessageTypeEnum.MESSAGE and user_text:
-                    chat_escalation_uc = await request_container.get(ChatEscalationUC)
-
-                    try:
-                        await chat_escalation_uc.handle_customer_message(
-                            user_id=user_id,
-                            user_text=user_text,
-                        )
-                    except ChatNotFound as err:
-                        await websocket.close(
-                            code=status.WS_1008_POLICY_VIOLATION,
-                            reason=err.msg,
-                        )
-                        break
-                    except (TooManySChatMessages, SChatCustomerMuted) as err:
-                        await websocket.send_text(
-                            to_json({
-                                WSMessageKeysEnum.TYPE: WSMessageTypeEnum.ERROR,
-                                "data": err.msg,
-                            })
-                        )
-
-    except WebSocketDisconnect:
-        pass
-    finally:
-        task.cancel()
         try:
-            await task
-        except asyncio.CancelledError:
+            await receive_customer_messages(websocket, container, user_id, chat_id)
+        except WebSocketDisconnect:
             pass
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+
+async def receive_customer_messages(
+    websocket: WebSocket, container: AsyncContainer, user_id: int, chat_id: int,
+) -> None:
+    while True:
+        user_text = await websocket.receive_text()
+        action = extract_ws_action(user_text)
+
+        async with container() as request_container:
+            if action == WSMessageActionEnum.CLOSE:
+                close_chat_uc = await request_container.get(CloseChatUC)
+
+                try:
+                    await close_chat_uc.by_customer(user_id=user_id, expected_chat_id=chat_id)
+                except ChatNotFound:
+                    pass
+
+                await websocket.close()
+                return
+
+            if action == WSMessageTypeEnum.MESSAGE and user_text.strip():
+                user_text = user_text.strip()
+                chat_escalation_uc = await request_container.get(ChatEscalationUC)
+                try:
+                    await chat_escalation_uc.handle_customer_message(
+                        user_id=user_id, user_text=user_text, expected_chat_id=chat_id,
+                    )
+                except ChatNotFound as err:
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=err.msg)
+                    return
+                except (TooManySChatMessages, SChatCustomerMuted) as err:
+                    await websocket.send_text(
+                        to_json({WSMessageKeysEnum.TYPE: WSMessageTypeEnum.ERROR, "data": err.msg})
+                    )
 
 
 @support_router.websocket("/ws/manager/{chat_id}")
@@ -259,109 +261,84 @@ async def support_chat_manager_ws(
 
     manager_id = int(auth_manager.sub)
 
-    manager_session_id = str(uuid.uuid4())
-    manager_lock_key = schat_manager_lock_key(chat_id)
-
-    await websocket.accept()
-
-    lock_acquired = await redis_keyspace.string.add(
-        manager_lock_key,
-        manager_session_id,
-        ex=SCHAT_MANAGER_LOCK_TTL,
-        nx=True,
-    )
-    if not lock_acquired:
-        await websocket.close(
-            code=status.WS_1008_POLICY_VIOLATION,
-            reason=ManagerAlreadyConnected.msg,
-        )
-        return
-
-    task = None
-    try:
+    async with redis_pubsub.subscription(schat_channel(chat_id)) as messages:
         async with container() as request_container:
-            assign_manager_to_chat_uc = await request_container.get(AssignManagerToChatUC)
+            chat_repository = await request_container.get(ChatSQLAlchemyRepository)
+            can_join = await chat_repository.can_manager_join(chat_id=chat_id, manager_id=manager_id)
 
-            try:
-                await assign_manager_to_chat_uc.execute(
-                    manager_id=manager_id,
-                    chat_id=chat_id,
-                )
-            except (ManagerNotFound, ChatNotFound, ManagerAlreadyAssigned) as err:
-                await websocket.close(
-                    code=status.WS_1008_POLICY_VIOLATION,
-                    reason=err.msg
-                )
-                return
+        if not can_join:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=ManagerNotAssigned.msg)
+            return
 
-        task = asyncio.create_task(write_messages_to_manager_chat(
-            websocket=websocket,
-            chat_channel=schat_channel(chat_id),
-            redis_pubsub=redis_pubsub,
-        ))
+        manager_session_id = str(uuid.uuid4())
+        manager_lock_key = schat_manager_lock_key(chat_id)
 
-        while True:
-            manager_text = await websocket.receive_text()
-            action = extract_ws_action(manager_text)
+        lock_acquired = await redis_keyspace.string.add(
+            manager_lock_key,
+            manager_session_id,
+            ex=SCHAT_MANAGER_LOCK_TTL,
+            nx=True,
+        )
+        if not lock_acquired:
+            await websocket.close(
+                code=status.WS_1008_POLICY_VIOLATION,
+                reason=ManagerAlreadyConnected.msg,
+            )
+            return
 
-            async with container() as request_container:
-                if action == WSMessageActionEnum.CLOSE:
-                    close_chat_uc = await request_container.get(CloseChatUC)
+        task = None
+        try:
+            await websocket.accept()
+            task = asyncio.create_task(write_messages_to_manager_chat(
+                websocket=websocket,
+                messages=messages,
+            ))
 
-                    try:
-                        await close_chat_uc.by_manager(chat_id=chat_id)
-                    except ChatNotFound:
-                        pass
+            while True:
+                manager_text = await websocket.receive_text()
+                action = extract_ws_action(manager_text)
 
+                try:
+                    async with container() as request_container:
+                        if action == WSMessageActionEnum.CLOSE:
+                            close_chat_uc = await request_container.get(CloseChatUC)
+                            await close_chat_uc.by_manager(chat_id=chat_id, manager_id=manager_id)
+                        elif action == WSMessageActionEnum.LEAVE:
+                            manager_leave_chat_uc = await request_container.get(ManagerLeaveChatUC)
+                            await manager_leave_chat_uc.execute(
+                                manager_id=manager_id,
+                                chat_id=chat_id,
+                            )
+                        else:
+                            if action == WSMessageTypeEnum.MESSAGE and manager_text:
+                                handle_manager_messages_uc = await request_container.get(HandleManagerMessageUC)
+                                await handle_manager_messages_uc.execute(
+                                    chat_id=chat_id,
+                                    manager_id=manager_id,
+                                    manager_text=manager_text,
+                                )
+                            continue
+                except (ChatNotFound, ManagerNotAssigned) as err:
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=err.msg)
+                else:
                     await websocket.close()
-                    break
-
-                elif action == WSMessageActionEnum.LEAVE:
-                    manager_leave_chat_uc = await request_container.get(ManagerLeaveChatUC)
-
-                    try:
-                        await manager_leave_chat_uc.execute(
-                            manager_id=manager_id,
-                            chat_id=chat_id,
-                        )
-                    except (ChatNotFound, ManagerNotAssigned) as err:
-                        await websocket.close(
-                            code=status.WS_1008_POLICY_VIOLATION,
-                            reason=err.msg,
-                        )
-                    else:
-                        await websocket.close()
-                    break
-
-                elif action == WSMessageTypeEnum.MESSAGE and manager_text:
-                    handle_manager_messages_uc = await request_container.get(HandleManagerMessageUC)
-
-                    try:
-                        await handle_manager_messages_uc.execute(
-                            chat_id=chat_id,
-                            manager_text=manager_text,
-                        )
-                    except ChatNotFound as err:
-                        await websocket.close(
-                            code=status.WS_1008_POLICY_VIOLATION,
-                            reason=err.msg,
-                        )
-                        break
-    except WebSocketDisconnect:
-        pass
-    finally:
-        lock_owner = await redis_keyspace.string.get(manager_lock_key)
-        if isinstance(lock_owner, bytes):
-            lock_owner = lock_owner.decode()
-        if lock_owner == manager_session_id:
-            await redis_keyspace.key.remove(manager_lock_key)
-
-        if task is not None:
-            task.cancel()
+                break
+        except WebSocketDisconnect:
+            pass
+        finally:
             try:
-                await task
-            except asyncio.CancelledError:
-                pass
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            finally:
+                await redis_keyspace.eval(
+                    "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end",
+                    keys=[manager_lock_key],
+                    args=[manager_session_id],
+                )
 
 
 @support_router.post(
@@ -404,20 +381,10 @@ async def get_manager_chats(
 @inject
 async def assign_chat(
     chat_id: int,
-    redis_keyspace: FromDishka[RedisClient],
+    assign_manager_to_chat_uc: FromDishka[AssignManagerToChatUC],
     user: UserModel = Depends(get_current_manager),
-    db: AsyncSession = Depends(db_helper.session_getter),
 ):
-    chat = await ManagerChatService.assign_chat(
-        db=db,
-        manager=user,
-        chat_id=chat_id,
-    )
-
-    # у пользователя закэширован чат без менеджера — сбрасываем
-    await redis_keyspace.key.remove(customer_chat_cache_key(chat.user_id))
-
-    return chat
+    return await assign_manager_to_chat_uc.execute(manager_id=user.id, chat_id=chat_id)
 
 
 @support_router.post(
@@ -427,26 +394,10 @@ async def assign_chat(
 @inject
 async def close_chat(
     chat_id: int,
-    redis_keyspace: FromDishka[RedisClient],
-    redis_pubsub: FromDishka[RedisPubsub],
+    close_chat_uc: FromDishka[CloseChatUC],
     user: UserModel = Depends(get_current_manager),
-    db: AsyncSession = Depends(db_helper.session_getter),
 ):
-    chat = await ManagerChatService.close_chat(
-        db=db,
-        manager=user,
-        chat_id=chat_id,
-    )
-
-    await redis_keyspace.key.remove(customer_chat_cache_key(chat.user_id))
-    await redis_keyspace.key.remove(chat_schat_cache_key(chat.id))
-
-    await redis_pubsub.publish(schat_channel(chat.id), {
-        WSMessageKeysEnum.TYPE: WSMessageTypeEnum.SYSTEM,
-        "data": "chat is closed by manager",
-    })
-
-    return chat
+    return await close_chat_uc.by_manager(chat_id=chat_id, manager_id=user.id)
 
 
 @support_router.get(

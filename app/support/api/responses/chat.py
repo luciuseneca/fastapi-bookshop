@@ -1,6 +1,6 @@
 from datetime import datetime
-from typing import List, Optional
-from pydantic import BaseModel, ConfigDict
+from typing import List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, computed_field
 
 from app.support.models import ChatMessageSender, EscalationReason
 
@@ -40,6 +40,9 @@ class ChatUpdate(BaseModel):
 class ChatRead(ChatBase):
     id: int
     closed_at: Optional[datetime] = None
+    queued_at: Optional[datetime] = None
+    queue_topic: Optional[str] = None
+    status_version: int = 0
     last_message_at: datetime
     created_at: datetime
     updated_at: datetime
@@ -48,6 +51,17 @@ class ChatRead(ChatBase):
     # messages: List[ChatMessageRead] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field
+    @property
+    def support_status(self) -> Literal["bot", "queued", "assigned", "closed"]:
+        if self.is_closed:
+            return "closed"
+        if self.manager_id is not None:
+            return "assigned"
+        if self.queued_at is not None:
+            return "queued"
+        return "bot"
 
 # --- Схема с вложенными данными (Full) ---
 

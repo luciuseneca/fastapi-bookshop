@@ -17,7 +17,7 @@ class ChatMsgSQLAlchemyRepository(BaseSQLAlchemyREPO[ChatMessageModel]):
                 ChatModel, self.model.chat_id == ChatModel.id
             ).where(
                 ChatModel.user_id == int(user_id)
-            ).order_by(ChatMessageModel.created_at)
+            ).order_by(ChatMessageModel.created_at, ChatMessageModel.id)
         )
 
         result = await self.session.execute(stmt)

@@ -39,12 +39,7 @@ class ChatProvider(Provider):
     ) -> ChatSQLAlchemyRepository:
         return ChatSQLAlchemyRepository(session)
 
-    @provide
-    def chat_filter_qh(
-        self,
-        chat_repository: ChatSQLAlchemyRepository
-    ) -> ChatFilterQH:
-        return ChatFilterQH(chat_repository=chat_repository)
+    chat_filter_qh = provide(ChatFilterQH)
     
     @provide
     def close_chat_usecase(
@@ -132,7 +127,7 @@ class ChatMsgProvider(Provider):
             redis_pubsub=redis_pubsub,
             faq_qdrant_repository=faq_qdrant_repository,
             transaction=transaction,
-            http_client=http_client
+            http_client=http_client,
         )
     
 

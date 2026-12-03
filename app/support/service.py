@@ -1,5 +1,5 @@
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,8 +10,6 @@ from app.support.models import (
     ChatModel,
     ReplyTemplateModel,
 )
-from app.support.services.chat.assign_manager import assign_manager_to_chat
-from app.support.services.chat.close import close_chat
 
 
 class ManagerChatService:
@@ -34,7 +32,8 @@ class ManagerChatService:
             query = query.where(
                 ChatModel.manager_id.is_(None),
                 ChatModel.is_closed.is_(False),
-            )
+                ChatModel.queued_at.is_not(None),
+            ).order_by(ChatModel.queued_at.asc(), ChatModel.id.asc())
 
         elif status_filter == "active":
             query = query.where(
@@ -43,7 +42,13 @@ class ManagerChatService:
             )
 
         elif status_filter == "closed":
-            query = query.where(ChatModel.is_closed.is_(True))
+            query = query.where(
+                ChatModel.is_closed.is_(True),
+                or_(
+                    ChatModel.manager_id == manager.id,
+                    and_(ChatModel.manager_id.is_(None), ChatModel.queued_at.is_not(None)),
+                ),
+            )
 
         else:
             raise HTTPException(
@@ -51,72 +56,11 @@ class ManagerChatService:
                 detail="Invalid status filter",
             )
 
-        result = await db.scalars(query.order_by(ChatModel.last_message_at.desc()))
+        if status_filter != "queue":
+            query = query.order_by(ChatModel.last_message_at.desc())
+
+        result = await db.scalars(query)
         return result.all()
-
-    @staticmethod
-    async def assign_chat(
-        db: AsyncSession,
-        manager: UserModel,
-        chat_id: int,
-    ) -> ChatModel:
-        if manager.role != UserRoleENUM.MANAGER:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden",
-            )
-
-        chat = await db.get(ChatModel, chat_id)
-
-        if not chat or chat.is_closed:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Chat not found",
-            )
-
-        if chat.manager_id and chat.manager_id != manager.id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Chat already assigned",
-            )
-
-        assign_manager_to_chat(chat=chat, manager_id=manager.id)
-        await db.commit()
-        await db.refresh(chat)
-
-        return chat
-
-    @staticmethod
-    async def close_chat(
-        db: AsyncSession,
-        manager: UserModel,
-        chat_id: int,
-    ) -> ChatModel:
-        if manager.role != UserRoleENUM.MANAGER:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden",
-            )
-
-        chat = await db.get(ChatModel, chat_id)
-
-        if not chat or chat.is_closed:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Chat not found",
-            )
-
-        if chat.manager_id != manager.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not your chat",
-            )
-
-        close_chat(chat)
-        await db.commit()
-        await db.refresh(chat)
-
-        return chat
 
     @staticmethod
     async def get_chat_history(
@@ -132,7 +76,7 @@ class ManagerChatService:
                 detail="Forbidden",
             )
 
-        chat = await db.get(ChatModel, chat_id)
+        chat = await db.get(ChatModel, chat_id, with_for_update={"read": True})
 
         if not chat:
             raise HTTPException(
@@ -140,8 +84,9 @@ class ManagerChatService:
                 detail="Chat not found",
             )
 
-        # Менеджер может смотреть свои чаты и чаты в очереди (manager_id is None)
-        if chat.manager_id and chat.manager_id != manager.id:
+        if chat.manager_id not in (None, manager.id) or (
+            chat.manager_id is None and chat.queued_at is None
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not your chat",
@@ -150,7 +95,7 @@ class ManagerChatService:
         query = (
             select(ChatMessageModel)
             .where(ChatMessageModel.chat_id == chat_id)
-            .order_by(ChatMessageModel.created_at.asc())
+            .order_by(ChatMessageModel.created_at.asc(), ChatMessageModel.id.asc())
             .limit(limit)
             .offset(offset)
         )

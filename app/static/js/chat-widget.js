@@ -73,6 +73,10 @@
             status: { text: "офлайн", cls: "off" },
             loginShown: false,
             ws: null,
+            chatId: null,
+            chatState: null,
+            statusVersion: -1,
+            seenMessages: new Set(),
         },
     };
 
@@ -215,11 +219,32 @@
 
     /* ---------- поддержка (WebSocket) ---------- */
 
-    function addSupportMsg({ sender, content }, { system = false } = {}) {
+    function applySupportStatus({ status, status_version, chat_id = panes.support.chatId }) {
+        const pane = panes.support;
+        const states = {
+            bot: ["Справка", "on"],
+            queued: ["В очереди", "on"],
+            assigned: ["Менеджер подключился", "on"],
+            closed: ["Чат завершён", "off"],
+        };
+        if (!Object.hasOwn(states, status)) return;
+        if (chat_id !== pane.chatId) pane.statusVersion = -1;
+        if (status_version < pane.statusVersion) return;
+        pane.chatId = chat_id;
+        pane.statusVersion = status_version;
+        pane.chatState = status;
+        setStatus("support", ...states[status]);
+    }
+
+    function addSupportMsg({ id, sender, content }, { system = false } = {}) {
         const pane = panes.support;
         if (system) {
             addMsg(pane, "msg-system", content);
             return;
+        }
+        if (id !== undefined) {
+            if (pane.seenMessages.has(id)) return;
+            pane.seenMessages.add(id);
         }
         const mine = sender === "user";
         const el = document.createElement("div");
@@ -235,29 +260,40 @@
 
     function supportConnect() {
         const pane = panes.support;
-        // CONNECTING / OPEN — соединение уже есть
-        if (pane.ws && pane.ws.readyState <= WebSocket.OPEN) return;
+        if (pane.ws && pane.ws.readyState <= WebSocket.OPEN) {
+            if (pane.chatState !== "closed") return;
+            pane.ws.close();
+        }
 
         const proto = location.protocol === "https:" ? "wss" : "ws";
         const ws = new WebSocket(`${proto}://${location.host}${API}/support/ws?token=${encodeURIComponent(getToken())}`);
         pane.ws = ws;
 
-        ws.onopen = () => setStatus("support", "онлайн", "on");
+        if (!pane.chatState || pane.chatState === "closed") {
+            setStatus("support", "Подключаемся…", "off");
+        }
 
         ws.onmessage = (e) => {
+            if (pane.ws !== ws) return;
             let payload;
             try { payload = JSON.parse(e.data); } catch { return; }
 
             switch (payload.type) {
                 case "history":
                     pane.body.innerHTML = "";
+                    pane.seenMessages.clear();
+                    applySupportStatus(payload.data ?? {});
                     (payload.data?.messages ?? []).forEach((m) => addSupportMsg(m));
                     if (!pane.body.children.length) {
-                        addSupportMsg({ content: "Напишите нам — бот ответит мгновенно, а при необходимости подключится оператор." }, { system: true });
+                        addSupportMsg({ content: "Задайте вопрос о доставке, оплате или возврате." }, { system: true });
                     }
                     break;
                 case "message":
                     addSupportMsg(payload.data ?? {});
+                    if (payload.data?.sender !== "user" && (!isOpen || activeTab !== "support")) fabDot.hidden = false;
+                    break;
+                case "status":
+                    applySupportStatus(payload.data ?? {});
                     if (!isOpen || activeTab !== "support") fabDot.hidden = false;
                     break;
                 case "system":
@@ -269,15 +305,20 @@
             }
         };
 
-        ws.onclose = (e) => {
-            setStatus("support", e.reason ? `офлайн — ${e.reason}` : "офлайн", "off");
+        ws.onclose = () => {
+            if (pane.ws !== ws || ["queued", "assigned", "closed"].includes(pane.chatState)) return;
+            setStatus("support", "Нет соединения", "off");
         };
     }
 
     function supportSend() {
         const pane = panes.support;
         const text = pane.input.value.trim();
-        if (!text || pane.ws?.readyState !== WebSocket.OPEN) return;
+        if (!text) return;
+        if (pane.ws?.readyState !== WebSocket.OPEN || pane.chatState === "closed") {
+            supportConnect();
+            return;
+        }
         pane.ws.send(text);
         pane.input.value = "";
     }

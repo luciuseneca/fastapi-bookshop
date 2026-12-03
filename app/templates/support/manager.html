@@ -82,16 +82,22 @@
     const assignBtn = document.getElementById("btn-assign");
     const closeBtn = document.getElementById("btn-close");
     const statusEl = document.getElementById("ws-status");
+    const titleEl = document.getElementById("chat-title");
 
     let currentStatus = "queue";
     let currentChat = null;
+    let selectionVersion = 0;
+    let listVersion = 0;
     let ws = null;
     let msgOffset = 0;
     const MSG_LIMIT = 50;
+    const messageIds = new Set();
 
     const scroll = () => { body.scrollTop = body.scrollHeight; };
 
-    function addMsg({ sender, content, created_at }, { prepend = false } = {}) {
+    function addMsg({ id, sender, content, created_at }, { prepend = false } = {}) {
+        if (id != null && messageIds.has(id)) return;
+        if (id != null) messageIds.add(id);
         const el = document.createElement("div");
         const mine = sender === "manager";
         el.className = `msg ${mine ? "msg-user" : "msg-other"}`;
@@ -106,38 +112,63 @@
     }
 
     /* ---------- список чатов ---------- */
-    async function loadChats() {
-        listEl.innerHTML = '<div class="skeleton" style="height:4rem;margin-bottom:.5rem;"></div>'.repeat(3);
+    function queueTime(queuedAt) {
+        const time = new Date(queuedAt);
+        const minutes = Math.max(0, Math.floor((Date.now() - time.getTime()) / 60_000));
+        if (minutes === 0) return "менее минуты";
+        const hours = Math.floor(minutes / 60);
+        const days = Math.floor(hours / 24);
+        if (days) return `${days} дн. ${hours % 24} ч`;
+        if (hours) return `${hours} ч ${minutes % 60} мин`;
+        return `${minutes} мин`;
+    }
+
+    async function loadChats({ selectId, silent = false } = {}) {
+        const version = ++listVersion;
+        const filter = currentStatus;
+        if (!silent) {
+            listEl.innerHTML = '<div class="skeleton" style="height:4rem;margin-bottom:.5rem;"></div>'.repeat(3);
+        }
         try {
-            const chats = await apiFetch(`/support/manager/chats?status=${currentStatus}`, { auth: "required" });
+            const chats = await apiFetch(`/support/manager/chats?status=${filter}`, { auth: "required" });
+            if (version !== listVersion) return;
+            if (filter === "queue" && currentChat && !assignBtn.disabled && !chats.some((c) => c.id === currentChat)) {
+                resetSelection();
+                body.innerHTML = emptyState("📭", "Обращение уже снято с очереди");
+            }
             if (!chats.length) {
                 listEl.innerHTML = emptyState("📭", "Чатов нет");
                 return;
             }
             listEl.innerHTML = chats.map((c) => `
-                <div class="chat-list-item" data-id="${c.id}">
-                    <strong>Чат #${c.id}</strong> · клиент ${c.user_id}
-                    <div class="list-sub">
-                        ${c.escalation_reason ? `⚠️ ${esc(c.escalation_reason)} · ` : ""}
-                        ${c.last_message_at ? new Date(c.last_message_at).toLocaleString("ru-RU") : ""}
-                    </div>
-                </div>`).join("");
+                <button type="button" class="chat-list-item ${c.id === currentChat ? "active" : ""}" data-id="${c.id}">
+                    <strong>${esc(c.queue_topic || `Чат #${c.id}`)}</strong>
+                    <span class="list-sub">${c.queue_topic ? `Чат #${c.id} · ` : ""}Клиент ${c.user_id}</span>
+                    <span class="list-sub">${filter === "queue"
+                        ? `В ожидании ${queueTime(c.queued_at)} · с ${new Date(c.queued_at).toLocaleString("ru-RU")}`
+                        : new Date(c.last_message_at).toLocaleString("ru-RU")}</span>
+                </button>`).join("");
 
-            listEl.querySelectorAll(".chat-list-item").forEach((item) => {
-                item.addEventListener("click", () => openChat(Number(item.dataset.id), item));
+            listEl.querySelectorAll(".chat-list-item").forEach((item, index) => {
+                const chat = chats[index];
+                item.addEventListener("click", () => openChat(chat, item));
+                if (chat.id === selectId) openChat(chat, item);
             });
         } catch (e) {
-            listEl.innerHTML = emptyState("😕", e.status === 403 ? "Доступ только для менеджеров" : e.message);
+            if (version === listVersion && !silent) {
+                listEl.innerHTML = emptyState("😕", e.status === 403 ? "Доступ только для менеджеров" : e.message);
+            }
         }
     }
 
     /* ---------- история сообщений (offset-пагинация, asc) ---------- */
-    async function loadHistory(chatId) {
+    async function loadHistory(chatId, version) {
         const messages = await apiFetch(
             `/support/manager/chats/${chatId}/messages?limit=${MSG_LIMIT}&offset=${msgOffset}`,
             { auth: "required" },
         );
 
+        if (version !== selectionVersion) return;
         body.querySelector(".history-more")?.remove();
         messages.forEach((m) => addMsg(m));
         msgOffset += messages.length;
@@ -147,48 +178,102 @@
             more.className = "btn btn-ghost btn-sm history-more";
             more.style.alignSelf = "center";
             more.textContent = "↓ Показать ещё";
-            more.addEventListener("click", () => loadHistory(chatId).catch((e) => toast(e.message, "error")));
+            more.addEventListener("click", async () => {
+                more.disabled = true;
+                try {
+                    await loadHistory(chatId, version);
+                } catch (e) {
+                    toast(e.message, "error");
+                    more.disabled = false;
+                }
+            });
             body.appendChild(more);
             scroll();
         }
     }
 
     /* ---------- открыть чат ---------- */
-    async function openChat(chatId, item) {
+    function resetSelection() {
+        selectionVersion += 1;
+        currentChat = null;
+        msgOffset = 0;
+        messageIds.clear();
+        titleEl.textContent = "Выберите чат";
+        statusEl.textContent = "";
+        statusEl.className = "chat-status off";
+        assignBtn.hidden = closeBtn.hidden = true;
+        assignBtn.disabled = false;
+        input.disabled = sendBtn.disabled = true;
+        input.value = "";
+        ws?.close();
+        ws = null;
+        body.innerHTML = emptyState("👈", "Выберите чат из списка");
+    }
+
+    async function openChat(chat, item) {
+        resetSelection();
         listEl.querySelector(".chat-list-item.active")?.classList.remove("active");
         item.classList.add("active");
 
-        currentChat = chatId;
-        msgOffset = 0;
-        document.getElementById("chat-title").textContent = `Чат #${chatId}`;
-        assignBtn.hidden = currentStatus !== "queue";
-        closeBtn.hidden = currentStatus === "closed";
+        const version = selectionVersion;
+        const mode = currentStatus;
+        currentChat = chat.id;
+        titleEl.textContent = chat.queue_topic ? `${chat.queue_topic} · чат #${chat.id}` : `Чат #${chat.id}`;
 
-        ws?.close();
         body.innerHTML = "";
 
-        try {
-            await loadHistory(chatId);
-        } catch (e) {
-            body.innerHTML = emptyState("😕", e.message);
+        if (mode !== "active") {
+            try {
+                await loadHistory(chat.id, version);
+            } catch (e) {
+                if (version === selectionVersion) body.innerHTML = emptyState("😕", e.message);
+                return;
+            }
+
+            if (version === selectionVersion && mode === "queue") {
+                statusEl.textContent = "Предпросмотр";
+                statusEl.className = "chat-status";
+                assignBtn.hidden = false;
+            }
             return;
         }
 
-        if (currentStatus === "closed") return;
-
-        /* live-подключение */
+        closeBtn.hidden = false;
+        statusEl.textContent = "Подключение…";
+        statusEl.className = "chat-status";
         const proto = location.protocol === "https:" ? "wss" : "ws";
-        ws = new WebSocket(`${proto}://${location.host}${API}/support/ws/manager/${chatId}?token=${encodeURIComponent(getToken())}`);
+        const socket = new WebSocket(`${proto}://${location.host}${API}/support/ws/manager/${chat.id}?token=${encodeURIComponent(getToken())}`);
+        ws = socket;
+        const bufferedMessages = [];
+        let historyLoaded = false;
 
-        ws.onopen = () => {
+        socket.onopen = async () => {
+            if (ws !== socket) return;
+            try {
+                await loadHistory(chat.id, version);
+            } catch (e) {
+                if (ws === socket) toast(e.message, "error");
+            }
+            if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+            historyLoaded = true;
+            bufferedMessages.forEach((message) => addMsg(message));
             statusEl.textContent = "онлайн";
             statusEl.className = "chat-status on";
             input.disabled = sendBtn.disabled = false;
         };
-        ws.onmessage = (e) => {
+        socket.onmessage = (e) => {
+            if (ws !== socket) return;
             let p;
             try { p = JSON.parse(e.data); } catch { return; }
-            if (p.type === "message" && p.data?.sender !== "manager") addMsg(p.data);
+            if (p.type === "message" && p.data) {
+                if (historyLoaded) addMsg(p.data);
+                else bufferedMessages.push(p.data);
+            }
+            if (p.type === "status" && p.data?.status === "closed") {
+                closeBtn.hidden = true;
+                socket.close();
+                loadChats();
+            }
             if (p.type === "system") {
                 const el = document.createElement("div");
                 el.className = "msg msg-system";
@@ -197,7 +282,8 @@
                 scroll();
             }
         };
-        ws.onclose = () => {
+        socket.onclose = () => {
+            if (ws !== socket) return;
             statusEl.textContent = "офлайн";
             statusEl.className = "chat-status off";
             input.disabled = sendBtn.disabled = true;
@@ -209,7 +295,6 @@
         const text = input.value.trim();
         if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
         ws.send(text);
-        addMsg({ sender: "manager", content: text });
         input.value = "";
     }
 
@@ -310,34 +395,53 @@
     });
 
     assignBtn.addEventListener("click", async () => {
-        if (!currentChat) return;
+        if (!currentChat || currentStatus !== "queue") return;
+        const chatId = currentChat;
+        const version = selectionVersion;
+        assignBtn.disabled = true;
         try {
-            await apiFetch(`/support/manager/chats/${currentChat}/assign`, { method: "POST", auth: "required" });
-            toast(`Чат #${currentChat} взят в работу`, "success");
-            assignBtn.hidden = true;
-            loadChats();
-        } catch (e) { toast(e.message, "error"); }
+            await apiFetch(`/support/manager/chats/${chatId}/assign`, { method: "POST", auth: "required" });
+            toast(`Чат #${chatId} взят в работу`, "success");
+            if (version === selectionVersion) {
+                changeTab("active", chatId);
+            } else {
+                loadChats({ silent: true });
+            }
+        } catch (e) {
+            if (version === selectionVersion) assignBtn.disabled = false;
+            toast(e.status === 409 ? "Обращение уже снято с очереди" : e.message, "error");
+            loadChats({ silent: true });
+        }
     });
 
     closeBtn.addEventListener("click", async () => {
         if (!currentChat) return;
+        const chatId = currentChat;
+        const version = selectionVersion;
         try {
-            await apiFetch(`/support/manager/chats/${currentChat}/close`, { method: "POST", auth: "required" });
-            toast(`Чат #${currentChat} закрыт`, "success");
-            ws?.close();
+            await apiFetch(`/support/manager/chats/${chatId}/close`, { method: "POST", auth: "required" });
+            toast(`Чат #${chatId} закрыт`, "success");
+            if (version === selectionVersion) resetSelection();
             loadChats();
         } catch (e) { toast(e.message, "error"); }
     });
 
     /* ---------- вкладки статусов ---------- */
-    document.querySelectorAll(".tabs .tab").forEach((tab) => {
-        tab.addEventListener("click", () => {
-            document.querySelector(".tabs .active")?.classList.remove("active");
-            tab.classList.add("active");
-            currentStatus = tab.dataset.status;
-            loadChats();
+    function changeTab(status, chatId) {
+        resetSelection();
+        currentStatus = status;
+        document.querySelectorAll(".tabs .tab").forEach((tab) => {
+            tab.classList.toggle("active", tab.dataset.status === status);
         });
+        loadChats({ selectId: chatId });
+    }
+
+    document.querySelectorAll(".tabs .tab").forEach((tab) => {
+        tab.addEventListener("click", () => changeTab(tab.dataset.status));
     });
+    setInterval(() => {
+        if (!panelBox.hidden && currentStatus === "queue") loadChats({ silent: true });
+    }, 20_000);
 
     /* ---------- вход менеджера ---------- */
     function showLogin(msg = "") {

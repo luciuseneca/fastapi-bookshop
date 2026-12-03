@@ -580,9 +580,14 @@ img { max-width: 100%; display: block; }
 
 /* ---------- manager panel ---------- */
 .manager-layout { display: grid; grid-template-columns: 320px 1fr; gap: 1.25rem; align-items: start; }
+.manager-layout .btn[hidden] { display: none; }
 
 .chat-list-item {
+    width: 100%;
     padding: .8rem 1rem;
+    text-align: left;
+    font: inherit;
+    color: inherit;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     margin-bottom: .5rem;
@@ -593,6 +598,7 @@ img { max-width: 100%; display: block; }
 
 .chat-list-item:hover { border-color: var(--primary); }
 .chat-list-item.active { border-color: var(--primary); background: var(--primary-soft); }
+.chat-list-item .list-sub { display: block; }
 
 /* ---------- reply templates ---------- */
 .tpl-panel[hidden], .tpl-form[hidden] { display: none; }
