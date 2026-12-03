@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import Enum
+from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
@@ -164,4 +165,15 @@ class ChatMessageModel(Base, IDMixin, TimestampMixin):
         nullable=False,
     )
 
+    handoff_request_id: Mapped[UUID | None] = mapped_column()
+
     chat: Mapped["ChatModel"] = relationship("ChatModel", back_populates="messages")
+
+
+Index(
+    "uq_chat_messages_handoff_request",
+    ChatMessageModel.chat_id,
+    ChatMessageModel.handoff_request_id,
+    unique=True,
+    postgresql_where=ChatMessageModel.handoff_request_id.is_not(None),
+)

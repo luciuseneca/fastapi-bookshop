@@ -896,6 +896,7 @@ img { max-width: 100%; display: block; }
 }
 
 .cw-tabs { display: flex; gap: .35rem; margin-right: auto; }
+.cw-tabs[hidden] { display: none; }
 
 .cw-tab {
     padding: .35rem .8rem;
@@ -916,6 +917,9 @@ img { max-width: 100%; display: block; }
 .cw-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .cw-pane[hidden] { display: none; }
 
+.cw-actions { gap: .6rem; padding: .9rem; background: var(--bg); }
+.cw-actions .btn { justify-content: flex-start; background: var(--card-bg); }
+
 .cw-body {
     flex: 1;
     overflow-y: auto;
@@ -927,6 +931,21 @@ img { max-width: 100%; display: block; }
 }
 
 .cw-body .msg { max-width: 85%; }
+.cw-handoff-action { align-self: flex-start; text-align: left; }
+
+.cw-flow {
+    flex-shrink: 0;
+    max-height: 65%;
+    overflow-y: auto;
+    padding: .65rem .7rem;
+    border-top: 1px solid var(--border);
+}
+
+.cw-flow-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .45rem; }
+.cw-flow .form-textarea { margin-top: .3rem; }
+.cw-flow .form-hint:not(:empty) { margin-bottom: .45rem; }
+.cw-flow .btn[hidden] { display: none; }
+.cw-order-list { display: grid; gap: .35rem; }
 
 .cw-input-row {
     display: flex;
@@ -938,3 +957,5 @@ img { max-width: 100%; display: block; }
 
 .cw-input-row .form-input { flex: 1; min-width: 0; }
 .cw-input-row .btn { flex-shrink: 0; padding: .55rem .8rem; }
+.cw-count { padding: 0 .75rem .4rem; color: var(--muted); font-size: .75rem; text-align: right; }
+.cw-count:empty { display: none; }

@@ -30,6 +30,7 @@ from app.core.db.postgres import db_helper
 from app.shared.service.infrastructure.base import json_to_dict, to_json
 from app.shared.service.infrastructure.redis.clients import RedisClient
 from app.shared.service.infrastructure.redis.pubsub import RedisPubsub
+from app.support.api.customer_chat import customer_chat_router
 from app.support.api.dependencies import get_current_manager
 from app.support.api.requests.manager_login import ManagerLoginREQT
 from app.support.api.responses.chat import ChatMessageRead, ChatRead
@@ -44,6 +45,7 @@ from app.support.api.responses.websoket import (
     WSMessageTypeEnum,
 )
 from app.support.db.sqlalchemy.repositories.chat import ChatSQLAlchemyRepository
+from app.support.dto.customer_chat import SUPPORT_MESSAGE_MAX_CHARS
 from app.support.exceptions.chat import ChatNotFound
 from app.support.exceptions.manager import (
     ManagerAlreadyConnected,
@@ -61,6 +63,7 @@ from app.support.usecase.query_handlers.filter import ChatFilterQH
 from app.support.usecase.query_handlers.messages.filter import ChatMessagesFilterQH
 
 support_router = APIRouter(prefix="/support", tags=["Support"])
+support_router.include_router(customer_chat_router)
 
 
 def extract_ws_action(raw_text: str) -> str:
@@ -227,6 +230,12 @@ async def receive_customer_messages(
 
             if action == WSMessageTypeEnum.MESSAGE and user_text.strip():
                 user_text = user_text.strip()
+                if len(user_text) > SUPPORT_MESSAGE_MAX_CHARS:
+                    await websocket.send_text(to_json({
+                        WSMessageKeysEnum.TYPE: WSMessageTypeEnum.ERROR,
+                        "data": f"Сообщение должно содержать до {SUPPORT_MESSAGE_MAX_CHARS} символов.",
+                    }))
+                    continue
                 chat_escalation_uc = await request_container.get(ChatEscalationUC)
                 try:
                     await chat_escalation_uc.handle_customer_message(

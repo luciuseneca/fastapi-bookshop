@@ -344,6 +344,24 @@ class OrderSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderModel]):
         result = await self.session.execute(stmt)
         return list(result.unique().scalars().all())
 
+    async def get_customer_order_options(
+        self,
+        *,
+        user_id: int,
+        before_id: int | None,
+        limit: int,
+    ) -> list[tuple[int, datetime]]:
+        stmt = (
+            select(self.model.id, self.model.created_at)
+            .where(self.model.user_id == user_id)
+            .order_by(self.model.id.desc())
+            .limit(limit)
+        )
+        if before_id is not None:
+            stmt = stmt.where(self.model.id < before_id)
+
+        return [(order_id, created_at) for order_id, created_at in (await self.session.execute(stmt)).all()]
+
 
 class OrderItemSQLAlchemyRepository(BaseSQLAlchemyREPO[OrderItemModel]):
     def __init__(self, session: AsyncSession):

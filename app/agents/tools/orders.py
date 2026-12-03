@@ -9,6 +9,20 @@ from app.order.db.models.order import OrderStatusENUM
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 
 
+ORDER_STATUS_LABELS = {
+    OrderStatusENUM.PENDING: "ожидает оплаты",
+    OrderStatusENUM.PAID: "оплачен",
+    OrderStatusENUM.SHIPPED: "передан в доставку",
+    OrderStatusENUM.DELIVERED: "доставлен",
+    OrderStatusENUM.CANCELED: "отменён",
+    OrderStatusENUM.REFUND_REQUIRED: "ожидает возврата средств",
+}
+
+
+def describe_order_status(order_id: int, status: OrderStatusENUM) -> str:
+    return f"Заказ №{order_id} {ORDER_STATUS_LABELS[status]}."
+
+
 class OrderGetArgs(BaseModel):
     order_id: Optional[int] = Field(
         default=None,
@@ -23,7 +37,7 @@ class OrdersListArgs(BaseModel):
     status: Optional[OrderStatusENUM] = Field(
         default=None,
         description=(
-            "Filter by status: pending | paid | shipped | delivered | canceled. "
+            "Filter by status: pending | paid | shipped | delivered | canceled | refund_required. "
             "Omit to get orders with any status."
         ),
     )
@@ -39,8 +53,8 @@ def build_order_tools(
     order_repo: OrderSQLAlchemyRepository,
     user_id: int,
 ) -> list[BaseTool]:
-    @tool(args_schema=OrderGetArgs)
-    async def get_order(order_id: Optional[int] = None) -> str:
+    @tool(args_schema=OrderGetArgs, response_format="content_and_artifact")
+    async def get_order(order_id: Optional[int] = None) -> tuple[str, dict | None]:
         """Get one order of the current user: by number, or the latest one if no number is given."""
         if order_id is not None:
             order = await order_repo.get_by_id_for_customer(
@@ -54,9 +68,13 @@ def build_order_tools(
             return to_tool_json({
                 "order": None,
                 "message": "order not found for this user",
-            })
+            }), None
 
-        return to_tool_json({"order": order_to_dict(order)})
+        order_context = {
+            "order_id": order.id,
+            "order_summary": describe_order_status(order.id, order.status),
+        }
+        return to_tool_json({"order": order_to_dict(order)}), order_context
 
     @tool(args_schema=OrdersListArgs)
     async def list_orders(

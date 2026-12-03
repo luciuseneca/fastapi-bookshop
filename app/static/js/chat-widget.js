@@ -15,25 +15,36 @@
     root.innerHTML = `
         <div class="cw-panel" hidden>
             <div class="cw-head">
-                <div class="cw-tabs">
+                <span data-role="chat-title">Чат</span>
+                <div class="cw-tabs" hidden>
+                    <button class="cw-tab" data-role="chat-home" type="button" aria-label="Действия чата" title="Действия чата">←</button>
                     <button class="cw-tab active" data-tab="agent">🤖 Консультант</button>
                     <button class="cw-tab" data-tab="support">💬 Поддержка</button>
                 </div>
-                <span class="chat-status" data-role="status"></span>
+                <span class="chat-status" data-role="status" role="status"></span>
             </div>
 
-            <div class="cw-pane" data-pane="agent">
+            <div class="cw-pane cw-actions" data-pane="home">
+                <button class="btn btn-ghost" data-start="book" type="button">Подобрать книгу</button>
+                <button class="btn btn-ghost" data-start="order" type="button">Проверить заказ</button>
+                <button class="btn btn-ghost" data-start="operator" type="button">Написать оператору</button>
+            </div>
+
+            <div class="cw-pane" data-pane="agent" hidden>
                 <div class="cw-body" data-role="agent-body">
                     <div class="msg msg-system">Спросите совета — например: «посоветуй фантастику на вечер»</div>
                 </div>
+                <div class="cw-flow" data-role="agent-flow" hidden></div>
                 <div class="cw-input-row">
-                    <input class="form-input" data-role="agent-input" placeholder="Ваш вопрос…" maxlength="2000">
-                    <button class="btn" data-role="agent-send" title="Отправить">➤</button>
+                    <input class="form-input" data-role="agent-input" placeholder="Ваш вопрос…" aria-label="Вопрос консультанту" aria-describedby="cw-agent-count" disabled>
+                    <button class="btn" data-role="agent-send" title="Отправить" disabled>➤</button>
                 </div>
+                <div class="cw-count" id="cw-agent-count"></div>
             </div>
 
             <div class="cw-pane" data-pane="support" hidden>
                 <div class="cw-body" data-role="support-body"></div>
+                <div class="cw-flow" data-role="support-flow" hidden></div>
                 <div class="cw-input-row">
                     <input class="form-input" data-role="support-input" placeholder="Напишите сообщение…" maxlength="1000">
                     <button class="btn" data-role="support-send" title="Отправить">➤</button>
@@ -55,6 +66,7 @@
     const fabIcon = $('[data-role="fab-icon"]');
     const fabDot = $('[data-role="fab-dot"]');
     const statusEl = $('[data-role="status"]');
+    const agentCount = $('[id="cw-agent-count"]');
 
     const panes = {
         agent: {
@@ -62,6 +74,9 @@
             body: $('[data-role="agent-body"]'),
             input: $('[data-role="agent-input"]'),
             send: $('[data-role="agent-send"]'),
+            flow: $('[data-role="agent-flow"]'),
+            messageLimit: null,
+            sending: false,
             status: { text: "", cls: "" },
             loginShown: false,
         },
@@ -70,6 +85,7 @@
             body: $('[data-role="support-body"]'),
             input: $('[data-role="support-input"]'),
             send: $('[data-role="support-send"]'),
+            flow: $('[data-role="support-flow"]'),
             status: { text: "офлайн", cls: "off" },
             loginShown: false,
             ws: null,
@@ -81,8 +97,9 @@
     };
 
     let isOpen = false;
-    let activeTab = "agent";
+    let activeTab = "home";
     let authed = null; // null — ещё не проверяли
+    let agentConfigRequest = null;
 
     /* ---------- общие хелперы ---------- */
 
@@ -127,8 +144,36 @@
 
     /* ---------- консультант (SSE-стрим) ---------- */
 
+    function syncAgentInput() {
+        const pane = panes.agent;
+        if (pane.messageLimit === null) return;
+        const chars = Array.from(pane.input.value);
+        if (chars.length > pane.messageLimit) {
+            pane.input.value = chars.slice(0, pane.messageLimit).join("");
+        }
+        agentCount.textContent = `${Math.min(chars.length, pane.messageLimit)} / ${pane.messageLimit} символов`;
+        pane.send.disabled = pane.sending || !pane.input.value.trim();
+        $('[data-start="order"]').disabled = pane.sending;
+    }
+
+    async function ensureAgentLimit() {
+        const pane = panes.agent;
+        if (pane.messageLimit !== null) return;
+        if (!agentConfigRequest) {
+            agentConfigRequest = apiFetch("/agent/chat/config", { auth: "none" })
+                .finally(() => { agentConfigRequest = null; });
+        }
+        const { message_max_chars: limit } = await agentConfigRequest;
+        if (!Number.isSafeInteger(limit) || limit <= 0) {
+            throw new Error("Не удалось узнать лимит сообщения. Откройте консультанта ещё раз.");
+        }
+        pane.messageLimit = limit;
+        pane.input.disabled = false;
+        syncAgentInput();
+    }
+
     /* разбор text/event-stream из fetch-стрима */
-    async function streamChat(message, onEvent, _retry = true) {
+    async function streamChat(request, onEvent, _retry = true) {
         const token = getToken();
         const res = await fetchApiResponse("/agent/chat", {
             method: "POST",
@@ -137,13 +182,13 @@
                 "Authorization": `Bearer ${token}`,
             },
             credentials: "include",
-            body: JSON.stringify({ message }),
+            body: JSON.stringify(request),
         });
 
         if (!res.ok) {
             const error = await readApiError(res);
             if (_retry && isAccessTokenError(error)) {
-                if (await refreshAccessToken(token)) return streamChat(message, onEvent, false);
+                if (await refreshAccessToken(token)) return streamChat(request, onEvent, false);
                 throw new ApiError(401, "Сессия истекла. Войдите снова.", "session_expired");
             }
             throw error;
@@ -160,7 +205,7 @@
             const { done, value } = await reader.read();
             if (done) break;
             // sse_starlette разделяет строки через \r\n — нормализуем
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+            buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
 
             let idx;
             while ((idx = buffer.indexOf("\n\n")) !== -1) {
@@ -178,14 +223,15 @@
         }
     }
 
-    async function agentSend() {
+    async function agentSend(orderId = null) {
         const pane = panes.agent;
-        const text = pane.input.value.trim();
-        if (!text || pane.send.disabled) return;
+        const text = orderId === null ? pane.input.value.trim() : `Проверьте заказ №${orderId}`;
+        if (pane.sending || pane.messageLimit === null || !text || Array.from(text).length > pane.messageLimit) return;
 
         addMsg(pane, "msg-user", text);
-        pane.input.value = "";
-        pane.send.disabled = true;
+        if (orderId === null) pane.input.value = "";
+        pane.sending = true;
+        syncAgentInput();
         setStatus("agent", "думает…", "on");
 
         const answer = addMsg(pane, "msg-other", "…");
@@ -193,7 +239,8 @@
         const asJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
 
         try {
-            await streamChat(text, (event, data) => {
+            const request = orderId === null ? { message: text } : { message: text, order_id: orderId };
+            await streamChat(request, (event, data) => {
                 if (event === "token") {
                     acc += data;
                     answer.textContent = acc;
@@ -202,8 +249,19 @@
                     const name = asJson(data)?.name;
                     setStatus("agent", name ? `🔧 ${name}` : "🔧 использует инструмент…", "on");
                 } else if (event === "done") {
-                    const full = asJson(data)?.answer;
-                    if (full) answer.textContent = full;
+                    const result = asJson(data);
+                    if (result?.answer) answer.textContent = result.answer;
+                    if (Number.isSafeInteger(result?.order_id) && result.order_summary) {
+                        const button = document.createElement("button");
+                        button.type = "button";
+                        button.className = "btn btn-ghost cw-handoff-action";
+                        button.textContent = "Передать вопрос в поддержку";
+                        button.addEventListener("click", () => showHandoffPreview(pane, {
+                            orderId: result.order_id,
+                            description: `${result.order_summary}\n${orderId === null ? text : "Помогите, пожалуйста, с этим заказом."}`,
+                        }, button));
+                        answer.after(button);
+                    }
                 } else if (event === "error") {
                     answer.textContent = asJson(data)?.message ?? `Ошибка: ${data}`;
                 }
@@ -211,10 +269,140 @@
         } catch (e) {
             answer.textContent = `Ошибка: ${e.message}`;
         } finally {
-            pane.send.disabled = false;
+            pane.sending = false;
+            syncAgentInput();
             setStatus("agent", "");
             scrollPane(pane);
         }
+    }
+
+    /* ---------- выбор заказа и подтверждение обращения ---------- */
+
+    function openFlow(pane, content, trigger) {
+        pane.flow.replaceChildren(content);
+        pane.flow.hidden = false;
+        scrollPane(pane);
+        const close = ({ restoreFocus = true } = {}) => {
+            if (!pane.flow.contains(content)) return;
+            pane.flow.hidden = true;
+            pane.flow.replaceChildren();
+            if (restoreFocus) (trigger?.isConnected ? trigger : pane.input).focus();
+        };
+        content.querySelector('[data-role="cancel"]').addEventListener("click", () => close());
+        return close;
+    }
+
+    function showOrderPicker(pane, onSelect, trigger) {
+        const picker = document.createElement("div");
+        picker.innerHTML = `
+            <div class="cw-flow-head"><strong>Выберите заказ</strong>
+                <button class="btn btn-ghost" type="button" data-role="cancel">Отмена</button>
+            </div>
+            <div class="cw-order-list"></div>
+            <div class="form-hint" role="status"></div>
+            <button class="btn btn-ghost" type="button" data-role="more" hidden>Ещё заказы</button>
+        `;
+        const close = openFlow(pane, picker, trigger);
+        const list = picker.querySelector(".cw-order-list");
+        const notice = picker.querySelector('[role="status"]');
+        const more = picker.querySelector('[data-role="more"]');
+        let beforeId = null;
+
+        async function loadOrders() {
+            more.disabled = true;
+            notice.textContent = "Загружаем заказы…";
+            try {
+                const query = beforeId === null ? "" : `?before_id=${encodeURIComponent(beforeId)}`;
+                const result = await apiFetch(`/support/orders${query}`, { auth: "required" });
+                for (const order of result.orders) {
+                    const button = document.createElement("button");
+                    const date = new Date(order.created_at).toLocaleDateString("ru-RU");
+                    button.type = "button";
+                    button.className = "btn btn-ghost";
+                    button.textContent = `Заказ №${order.id} от ${date}`;
+                    button.addEventListener("click", () => {
+                        close({ restoreFocus: false });
+                        onSelect(order.id);
+                    });
+                    list.appendChild(button);
+                }
+                beforeId = result.next_before_id;
+                notice.textContent = list.children.length ? "" : "У вас пока нет заказов.";
+                more.hidden = beforeId === null;
+                more.textContent = "Ещё заказы";
+                if (document.activeElement === more && more.hidden) {
+                    (list.firstElementChild ?? picker.querySelector('[data-role="cancel"]')).focus();
+                }
+            } catch (error) {
+                notice.textContent = error.message;
+                more.hidden = false;
+                more.textContent = "Повторить";
+            } finally {
+                more.disabled = false;
+            }
+        }
+
+        more.addEventListener("click", loadOrders);
+        picker.querySelector('[data-role="cancel"]').focus();
+        void loadOrders();
+    }
+
+    function showHandoffPreview(pane, { orderId, description = "" }, trigger) {
+        const form = document.createElement("form");
+        form.innerHTML = `
+            <div class="cw-flow-head"><strong data-role="handoff-title"></strong>
+                <button class="btn btn-ghost" type="button" data-role="cancel">Отмена</button>
+            </div>
+            <label class="form-label">Описание для оператора
+                <textarea class="form-textarea" rows="3" maxlength="1000" required placeholder="Что нужно уточнить?"></textarea>
+            </label>
+            <div class="form-hint" role="status"></div>
+            <button class="btn" type="submit">Отправить в поддержку</button>
+        `;
+        const close = openFlow(pane, form, trigger);
+        const input = form.querySelector("textarea");
+        const submit = form.querySelector('[type="submit"]');
+        const cancel = form.querySelector('[data-role="cancel"]');
+        const notice = form.querySelector('[role="status"]');
+        const requestId = globalThis.crypto?.randomUUID?.();
+        form.querySelector('[data-role="handoff-title"]').textContent = orderId ? `Заказ №${orderId}` : "Сообщение оператору";
+        input.value = description;
+        input.focus();
+
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const text = input.value.trim();
+            if (submit.disabled) return;
+            if (!text) {
+                notice.textContent = "Добавьте описание обращения.";
+                input.focus();
+                return;
+            }
+            submit.disabled = true;
+            cancel.disabled = true;
+            input.readOnly = true;
+            notice.textContent = "Отправляем обращение…";
+            try {
+                const result = await apiFetch("/support/handoff", {
+                    auth: "required",
+                    method: "POST",
+                    json: { order_id: orderId, description: text, request_id: requestId },
+                });
+                close({ restoreFocus: false });
+                applySupportStatus({
+                    status: result.chat_status,
+                    status_version: result.status_version,
+                    chat_id: result.chat_id,
+                });
+                await openChatTab("support", { reloadSupport: true });
+            } catch (error) {
+                notice.textContent = error.message;
+            } finally {
+                input.readOnly = false;
+                cancel.disabled = false;
+                submit.disabled = false;
+            }
+        });
     }
 
     /* ---------- поддержка (WebSocket) ---------- */
@@ -258,10 +446,10 @@
         scrollPane(pane);
     }
 
-    function supportConnect() {
+    function supportConnect(reload = false) {
         const pane = panes.support;
         if (pane.ws && pane.ws.readyState <= WebSocket.OPEN) {
-            if (pane.chatState !== "closed") return;
+            if (!reload && pane.chatState !== "closed") return;
             pane.ws.close();
         }
 
@@ -327,55 +515,89 @@
 
     function selectTab(tab) {
         activeTab = tab;
-        root.querySelectorAll(".cw-tab").forEach((b) => {
+        root.querySelectorAll("[data-tab]").forEach((b) => {
             b.classList.toggle("active", b.dataset.tab === tab);
         });
         Object.entries(panes).forEach(([name, p]) => { p.el.hidden = name !== tab; });
+        $('[data-pane="home"]').hidden = tab !== "home";
+        $('[data-role="chat-title"]').hidden = tab !== "home";
+        $(".cw-tabs").hidden = tab === "home";
 
-        const st = panes[tab].status;
+        const st = panes[tab]?.status ?? { text: "", cls: "" };
         statusEl.textContent = st.text;
         statusEl.className = `chat-status ${st.cls}`;
 
-        if (tab === "support") {
-            fabDot.hidden = true;
-            if (authed) supportConnect();
-        }
-        if (authed && !panes[tab].input.disabled) panes[tab].input.focus();
+        if (tab === "support") fabDot.hidden = true;
     }
 
-    async function toggle(open = !isOpen) {
+    async function openChatTab(tab, { reloadSupport = false } = {}) {
+        selectTab(tab);
+        try {
+            const pane = panes[tab];
+            if (!await ensureAuth()) {
+                showLoginPrompt(pane);
+                return false;
+            }
+            if (tab !== activeTab || !isOpen) return false;
+            if (tab === "support") supportConnect(reloadSupport);
+            if (tab === "agent") await ensureAgentLimit();
+            if (tab !== activeTab || !isOpen) return false;
+            if (pane.flow.hidden) pane.input.focus();
+            return true;
+        } catch (error) {
+            toast(error.message, "error");
+            return false;
+        }
+    }
+
+    function toggle(open = !isOpen) {
         isOpen = open;
         panel.hidden = !open;
         fabIcon.textContent = open ? "✕" : "💬";
         if (!open) return;
-
-        try {
-            if (await ensureAuth()) {
-                if (activeTab === "support") supportConnect();
-                panes[activeTab].input.focus();
-            } else {
-                showLoginPrompt(panes.agent);
-                showLoginPrompt(panes.support);
-            }
-        } catch (error) {
-            toast(error.message, "error");
-        }
-        if (activeTab === "support") fabDot.hidden = true;
+        if (activeTab === "home") $('[data-start="book"]').focus();
+        else void openChatTab(activeTab);
     }
 
     /* ---------- события ---------- */
 
     fab.addEventListener("click", () => toggle());
 
-    root.querySelectorAll(".cw-tab").forEach((b) => {
-        b.addEventListener("click", () => selectTab(b.dataset.tab));
+    $('[data-role="chat-home"]').addEventListener("click", () => {
+        selectTab("home");
+        $('[data-start="book"]').focus();
+    });
+    root.querySelectorAll("[data-tab]").forEach((b) => {
+        b.addEventListener("click", () => openChatTab(b.dataset.tab));
+    });
+    root.querySelectorAll("[data-start]").forEach((button) => {
+        button.addEventListener("click", async () => {
+            const action = button.dataset.start;
+            const tab = action === "operator" ? "support" : "agent";
+            if (!await openChatTab(tab)) return;
+            const pane = panes[tab];
+            if (action === "order") {
+                showOrderPicker(pane, (orderId) => {
+                    pane.input.focus();
+                    void agentSend(orderId);
+                });
+            } else if (action === "operator") {
+                showHandoffPreview(pane, {});
+            }
+        });
     });
 
-    panes.agent.send.addEventListener("click", agentSend);
-    panes.agent.input.addEventListener("keydown", (e) => { if (e.key === "Enter") agentSend(); });
+    panes.agent.send.addEventListener("click", () => agentSend());
+    panes.agent.input.addEventListener("input", (e) => { if (!e.isComposing) syncAgentInput(); });
+    panes.agent.input.addEventListener("compositionend", syncAgentInput);
+    panes.agent.input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) agentSend();
+    });
 
     panes.support.send.addEventListener("click", supportSend);
-    panes.support.input.addEventListener("keydown", (e) => { if (e.key === "Enter") supportSend(); });
+    panes.support.input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) supportSend();
+    });
 
     $('[data-role="support-close"]').addEventListener("click", () => {
         const pane = panes.support;

@@ -12,3 +12,4 @@ class AgentChatREQT(BaseModel):
         max_length=AGENT_MESSAGE_HARD_MAX_CHARS,
         description="Сообщение пользователя агенту-консультанту",
     )
+    order_id: int | None = Field(default=None, gt=0, le=2_147_483_647)

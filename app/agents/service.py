@@ -1,7 +1,8 @@
 import logging
 from typing import AsyncIterator
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.agents.cache import AgentAnswerCache
 from app.agents.config.base import (
@@ -19,7 +20,7 @@ from app.agents.serializers import to_tool_json
 from app.agents.smalltalk import match_smalltalk
 from app.agents.tools.books import build_book_tools
 from app.agents.tools.cart import build_cart_tools
-from app.agents.tools.orders import build_order_tools
+from app.agents.tools.orders import build_order_tools, describe_order_status
 from app.order.db.sqlalchemy.repositories.cart import CartSQLAlchemyRepository
 from app.order.db.sqlalchemy.repositories.order import OrderSQLAlchemyRepository
 from app.order.usecase.cart.add_item import AddBookToCart
@@ -29,6 +30,7 @@ from app.shared.service.infrastructure.ollama.embedder import OllamaEmbedder
 logger = logging.getLogger(__name__)
 
 RECURSION_LIMIT = 25
+CHAT_ERROR_MESSAGE = "Не получилось обработать запрос, попробуйте ещё раз."
 
 
 class AgentChatService:
@@ -98,6 +100,7 @@ class AgentChatService:
         self,
         user_id: int,
         message: str,
+        order_id: int | None = None,
     ) -> AsyncIterator[dict]:
         # rate limit first: counts EVERY message (even refused ones),
         # so a loop spamming oversized texts still hits the limits
@@ -128,12 +131,45 @@ class AgentChatService:
                 return
 
         try:
-            async for event in self._stream_turn(user_id, message):
+            turn = (
+                self._stream_turn(user_id, message)
+                if order_id is None
+                else self._stream_order_status(user_id, message, order_id)
+            )
+            async for event in turn:
                 yield event
         finally:
             # released on completion, errors AND client disconnect
             if self._rate_limiter is not None:
                 await self._rate_limiter.release_turn(user_id)
+
+    async def _stream_order_status(
+        self,
+        user_id: int,
+        message: str,
+        order_id: int,
+    ) -> AsyncIterator[dict]:
+        try:
+            order = await self._order_repo.get_by_id_for_customer(
+                order_id=order_id, user_id=user_id, load_items=False,
+            )
+        except SQLAlchemyError:
+            logger.error("agent order lookup failed")
+            yield {"event": "error", "data": to_tool_json({"message": CHAT_ERROR_MESSAGE})}
+            return
+
+        if order is None:
+            answer = "Заказ не найден. Проверьте номер и попробуйте ещё раз."
+            result = {"answer": answer}
+        else:
+            answer = describe_order_status(order.id, order.status)
+            result = {"answer": answer, "order_id": order.id, "order_summary": answer}
+
+        await self._history.append(
+            user_id=user_id, user_message=message, assistant_message=answer,
+        )
+        yield {"event": "token", "data": answer}
+        yield {"event": "done", "data": to_tool_json(result)}
 
     async def _stream_turn(
         self,
@@ -184,6 +220,7 @@ class AgentChatService:
 
         answer_parts: list[str] = []
         answer_node = ""
+        checked_orders: dict[int, dict] = {}
 
         try:
             async for chunk, metadata in graph.astream(
@@ -196,6 +233,12 @@ class AgentChatService:
                 # tool finished (ToolNode emits ToolMessage)
                 if node.endswith("_tools"):
                     tool_name = getattr(chunk, "name", None)
+                    if (
+                        isinstance(chunk, ToolMessage)
+                        and tool_name == "get_order"
+                        and chunk.artifact is not None
+                    ):
+                        checked_orders[chunk.artifact["order_id"]] = chunk.artifact
                     yield {
                         "event": "tool",
                         "data": to_tool_json({"name": tool_name}),
@@ -228,9 +271,7 @@ class AgentChatService:
             logger.exception("agent chat failed (user_id=%s)", user_id)
             yield {
                 "event": "error",
-                "data": to_tool_json({
-                    "message": "Не получилось обработать запрос, попробуйте ещё раз.",
-                }),
+                "data": to_tool_json({"message": CHAT_ERROR_MESSAGE}),
             }
             return
 
@@ -250,7 +291,8 @@ class AgentChatService:
             ):
                 await self._answer_cache.set(message, answer)
 
-        yield {
-            "event": "done",
-            "data": to_tool_json({"answer": answer}),
-        }
+        result = {"answer": answer}
+        if answer and answer_node == AgentIntentENUM.ORDER_STATUS.value and len(checked_orders) == 1:
+            result.update(next(iter(checked_orders.values())))
+
+        yield {"event": "done", "data": to_tool_json(result)}

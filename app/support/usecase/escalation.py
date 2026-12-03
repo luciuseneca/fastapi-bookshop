@@ -1,17 +1,6 @@
 from app.core.config.support.rabbitmq.routing_keys import LLM_QUEUE
 from app.core.config.support.redis.cache.customer_schat import customer_chat_cache_key
-from app.core.config.support.redis.keys.rate_limit_schat import (
-    RATE_LIMIT_MSG_SCHAT_MAX,
-    RATE_LIMIT_MSG_SCHAT_TTL,
-    SCHAT_MUTE_TTL,
-    SCHAT_VIOLATIONS_MAX,
-    SCHAT_VIOLATIONS_TTL,
-    rate_limit_msg_schat_key,
-    schat_mute_key,
-    schat_violations_key,
-)
 from app.core.config.support.redis.pubsub import schat_channel
-from app.core.config.support.redis.keys.schat_active_msg import CUSTOMER_ACTIVE_MSG_SCHAT_TLL, customer_active_msg_chat_key
 from app.shared.service.infrastructure.base import is_exists
 from app.shared.db.postgres.repositories.sqlalchemy.transaction import SQLAlchemyTransaction
 from app.shared.service.infrastructure.rabbitmq.producer import publish_rmq
@@ -23,7 +12,7 @@ from app.support.db.sqlalchemy.repositories.chat_messages import ChatMsgSQLAlche
 from app.support.exceptions.chat import ChatNotFound
 from app.support.dto.events.customer_msg import ChatCustomerMsgEVT
 from app.support.models import ChatMessageModel, ChatMessageSender, EscalationReason
-from app.support.exceptions.message import SChatCustomerMuted, TooManySChatMessages
+from app.support.services.chat.customer_activity import CustomerChatActivity
 from app.support.services.chat.escalation import detect_chat_escalation
 
 
@@ -42,56 +31,20 @@ class ChatEscalationUC:
         transaction: SQLAlchemyTransaction,
         chat_repository: ChatSQLAlchemyRepository,
         message_repository: ChatMsgSQLAlchemyRepository,
+        activity: CustomerChatActivity,
     ):
         self.redis_keyspace = redis_keyspace
         self.redis_pubsub = redis_pubsub
         self.message_repository = message_repository
         self.chat_repository = chat_repository
         self._transaction = transaction
-
-    async def _touch_chat_idle(self, user_id: int):
-        await self.redis_keyspace.string.add(
-            customer_active_msg_chat_key(user_id),
-            str(user_id),
-            ex=CUSTOMER_ACTIVE_MSG_SCHAT_TLL,
-        )
-
-    async def _register_spam_violation(self, user_id: int) -> None:
-        key = schat_violations_key(user_id)
-
-        violations = await self.redis_keyspace.string.incr(key)
-
-        if violations == 1:
-            await self.redis_keyspace.string.expire(key, SCHAT_VIOLATIONS_TTL)
-
-        if violations >= SCHAT_VIOLATIONS_MAX:
-            await self.redis_keyspace.string.add(
-                schat_mute_key(user_id),
-                "1",
-                ex=SCHAT_MUTE_TTL,
-            )
-            await self.redis_keyspace.key.remove(key)
-            raise SChatCustomerMuted()
-
-    async def _check_customer_antispam(self, user_id: int) -> None:
-        if await self.redis_keyspace.key.exists(schat_mute_key(user_id)):
-            raise SChatCustomerMuted()
-
-        key = rate_limit_msg_schat_key(user_id)
-
-        count = await self.redis_keyspace.string.incr(key)
-
-        if count == 1:
-            await self.redis_keyspace.string.expire(key, RATE_LIMIT_MSG_SCHAT_TTL)
-        if count > RATE_LIMIT_MSG_SCHAT_MAX:
-            await self._register_spam_violation(user_id)
-            raise TooManySChatMessages()
+        self._activity = activity
 
     async def handle_customer_message(
         self, user_id: int, user_text: str, *, expected_chat_id: int | None = None,
     ) -> None:
-        await self._check_customer_antispam(user_id)
-        await self._touch_chat_idle(user_id)
+        await self._activity.check_rate_limit(user_id)
+        await self._activity.touch(user_id)
 
         status_version = None
         fetch_faq = False

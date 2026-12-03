@@ -95,7 +95,8 @@ Rules:
 - Report: order number, status, total amount, items, payment status if present.
 - Use the order's `currency`. If it is null, say that the currency is unknown.
 - Status meaning: pending — оформлен и ждёт оплаты, paid — оплачен,
-  shipped — передан в доставку, delivered — доставлен, canceled — отменён.
+  shipped — передан в доставку, delivered — доставлен, canceled — отменён,
+  refund_required — ожидает возврата средств.
 - If the order is not found, say so politely.
 - Never disclose other users' data. Answer in the user's language.
 """
@@ -106,7 +107,7 @@ Your job on this turn: show the user a list of their orders using the `list_orde
 
 Rules:
 - If the user asks for a specific status (e.g. "оплаченные") pass the matching
-  `status` filter: pending | paid | shipped | delivered | canceled.
+  `status` filter: pending | paid | shipped | delivered | canceled | refund_required.
 - Otherwise call the tool without a status — it returns the most recent orders.
 - Present a short list: number, date, status, total amount.
 - Use each order's `currency`. If it is null, say that the currency is unknown.

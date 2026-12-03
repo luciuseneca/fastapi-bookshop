@@ -16,8 +16,10 @@ from app.support.db.qdrant.collections.faq import FaqQdrantCollection
 from app.support.db.sqlalchemy.repositories.chat import ChatSQLAlchemyRepository
 from app.support.db.sqlalchemy.repositories.chat_messages import ChatMsgSQLAlchemyRepository
 from app.support.db.sqlalchemy.repositories.manager import ManagerSQLAlchemyRepository
+from app.support.services.chat.customer_activity import CustomerChatActivity
 from app.support.usecase.bot_answer import BotAnswerUC
 from app.support.usecase.close import CloseChatUC
+from app.support.usecase.customer_handoff import CustomerChatHandoff
 from app.support.usecase.escalation import ChatEscalationUC
 from app.user.services.infrastructure.jwt.generator import JWTGenerator
 from app.user.services.infrastructure.jwt.refresh_session import JWTRefreshAuthSession
@@ -25,12 +27,17 @@ from app.support.usecase.manager.assign_to_chat import AssignManagerToChatUC
 from app.support.usecase.manager.handle_messages import HandleManagerMessageUC
 from app.support.usecase.manager.leave_chat import ManagerLeaveChatUC
 from app.support.usecase.manager.login import ManagerLoginUC
+from app.support.usecase.query_handlers.customer_orders import CustomerOrdersForSupportQH
 from app.support.usecase.query_handlers.filter import ChatFilterQH
 from app.support.usecase.query_handlers.manager.filter import ManagerFilterQH
 from app.support.usecase.query_handlers.messages.filter import ChatMessagesFilterQH
 
 class ChatProvider(Provider):
     scope = Scope.REQUEST
+
+    customer_activity = provide(CustomerChatActivity)
+    customer_orders_for_support = provide(CustomerOrdersForSupportQH)
+    customer_chat_handoff = provide(CustomerChatHandoff)
 
     @provide
     def chat_repository(
@@ -64,6 +71,7 @@ class ChatProvider(Provider):
         transaction: SQLAlchemyTransaction,
         chat_repository: ChatSQLAlchemyRepository,
         message_repository: ChatMsgSQLAlchemyRepository,
+        activity: CustomerChatActivity,
     ) -> ChatEscalationUC:
         return ChatEscalationUC(
             transaction=transaction,
@@ -71,6 +79,7 @@ class ChatProvider(Provider):
             redis_pubsub=redis_pubsub,
             chat_repository=chat_repository,
             message_repository=message_repository,
+            activity=activity,
         )
 
 
